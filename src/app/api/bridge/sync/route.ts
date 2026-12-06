@@ -9,16 +9,16 @@ import { resolveEffectiveCredentials } from "@/lib/vault";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-async function authorized(request: NextRequest): Promise<boolean> {
+async function authorizationFailure(request: NextRequest): Promise<string | null> {
   const authorization = (request.headers.get("authorization") ?? "").trim();
   const token = authorization.toLowerCase().startsWith("bearer ") ? authorization.slice(7).trim() : "";
   const parts = token.split(".");
-  if (parts.length !== 3) return false;
+  if (parts.length !== 3) return "malformed_token";
 
   try {
     const header = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8"));
     const claims = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
-    if (header.alg !== "RS256" || typeof header.kid !== "string") return false;
+    if (header.alg !== "RS256" || typeof header.kid !== "string") return "invalid_token_header";
 
     const now = Math.floor(Date.now() / 1000);
     if (
@@ -30,26 +30,27 @@ async function authorized(request: NextRequest): Promise<boolean> {
       !["schedule", "workflow_dispatch"].includes(claims.event_name) ||
       !Number.isFinite(claims.exp) || claims.exp <= now ||
       !Number.isFinite(claims.iat) || claims.iat > now + 60 || now - claims.iat > 600
-    ) return false;
+    ) return "token_claims_rejected";
 
     const jwksResponse = await fetch("https://token.actions.githubusercontent.com/.well-known/jwks", {
       cache: "no-store",
       signal: AbortSignal.timeout(10000),
     });
-    if (!jwksResponse.ok) return false;
+    if (!jwksResponse.ok) return "jwks_unavailable";
     const jwks = await jwksResponse.json();
     const jwk = (jwks.keys ?? []).find((key: any) => key.kid === header.kid && key.kty === "RSA");
-    if (!jwk) return false;
+    if (!jwk) return "signing_key_not_found";
 
     const publicKey = createPublicKey({ key: jwk, format: "jwk" });
-    return verifySignature(
+    const valid = verifySignature(
       "RSA-SHA256",
       Buffer.from(parts[0] + "." + parts[1], "utf8"),
       publicKey,
       Buffer.from(parts[2], "base64url"),
     );
+    return valid ? null : "signature_invalid";
   } catch {
-    return false;
+    return "token_validation_error";
   }
 }
 
@@ -130,8 +131,10 @@ async function saveBalances(balances: Balance[]) {
 }
 
 export async function POST(request: NextRequest) {
-  if (!(await authorized(request))) {
-    return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401, headers: { "Cache-Control": "no-store" } });
+  const authFailure = await authorizationFailure(request);
+  if (authFailure) {
+    console.warn("Wallet bridge authorization rejected:", authFailure);
+    return NextResponse.json({ ok: false, error: "Unauthorized", code: authFailure }, { status: 401, headers: { "Cache-Control": "no-store" } });
   }
 
   try {
