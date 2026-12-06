@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { timingSafeEqual } from "crypto";
+import { createPublicKey, verify as verifySignature } from "crypto";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { arbixConfig, exchangeBalances } from "@/db/schema";
@@ -9,13 +9,47 @@ import { resolveEffectiveCredentials } from "@/lib/vault";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-function authorized(request: NextRequest): boolean {
-  const expected = (process.env.ARBIX_BRIDGE_TOKEN ?? "").trim();
-  const supplied = (request.headers.get("x-arbix-bridge-token") ?? "").trim();
-  if (!expected || !supplied) return false;
-  const a = Buffer.from(expected, "utf8");
-  const b = Buffer.from(supplied, "utf8");
-  return a.length === b.length && timingSafeEqual(a, b);
+async function authorized(request: NextRequest): Promise<boolean> {
+  const token = (request.headers.get("authorization") ?? "").replace(/^Bearer\\s+/i, "").trim();
+  const parts = token.split(".");
+  if (parts.length !== 3) return false;
+
+  try {
+    const header = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8"));
+    const claims = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    if (header.alg !== "RS256" || typeof header.kid !== "string") return false;
+
+    const now = Math.floor(Date.now() / 1000);
+    if (
+      claims.iss !== "https://token.actions.githubusercontent.com" ||
+      claims.aud !== "arbix-pro-wallet-sync" ||
+      claims.repository !== "Tttir01/arbix-pro-bot" ||
+      claims.ref !== "refs/heads/main" ||
+      claims.sub !== "repo:Tttir01/arbix-pro-bot:ref:refs/heads/main" ||
+      !["schedule", "workflow_dispatch"].includes(claims.event_name) ||
+      !Number.isFinite(claims.exp) || claims.exp <= now ||
+      !Number.isFinite(claims.iat) || claims.iat > now + 60 || now - claims.iat > 600
+    ) return false;
+
+    const jwksResponse = await fetch("https://token.actions.githubusercontent.com/.well-known/jwks", {
+      cache: "no-store",
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!jwksResponse.ok) return false;
+    const jwks = await jwksResponse.json();
+    const jwk = (jwks.keys ?? []).find((key: any) => key.kid === header.kid && key.kty === "RSA");
+    if (!jwk) return false;
+
+    const publicKey = createPublicKey({ key: jwk, format: "jwk" });
+    return verifySignature(
+      "RSA-SHA256",
+      Buffer.from(parts[0] + "." + parts[1], "utf8"),
+      publicKey,
+      Buffer.from(parts[2], "base64url"),
+    );
+  } catch {
+    return false;
+  }
 }
 
 type Balance = { exchange: "wallex" | "nobitex"; asset: string; free: number; locked: number };
@@ -95,7 +129,7 @@ async function saveBalances(balances: Balance[]) {
 }
 
 export async function POST(request: NextRequest) {
-  if (!authorized(request)) {
+  if (!(await authorized(request))) {
     return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401, headers: { "Cache-Control": "no-store" } });
   }
 
