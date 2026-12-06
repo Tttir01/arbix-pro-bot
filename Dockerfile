@@ -1,0 +1,22 @@
+# Dockerfile استاندارد بین‌المللی مخصوص استقرار در Koyeb.com و Render.com
+FROM node:20-alpine
+
+WORKDIR /app
+ENV NEXT_TELEMETRY_DISABLED=1
+ENV TZ=Asia/Tehran
+
+COPY package.json package-lock.json* ./
+RUN npm install --legacy-peer-deps
+
+COPY . .
+# Dummy build-time URL (overridden at runtime by Render/Koyeb DATABASE_URL env var)
+ENV DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/app_db"
+RUN npm run build
+
+EXPOSE 3000
+ENV NODE_ENV=production
+ENV PORT=3000
+ENV HOSTNAME="0.0.0.0"
+
+# Tables auto-migrate on startup via src/lib/auto-migrate.ts
+CMD ["npm", "run", "start"]

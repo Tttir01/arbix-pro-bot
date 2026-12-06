@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: arbix-pro-bot
+    runtime: node
+    plan: free
+    buildCommand: npm install --legacy-peer-deps && npm run build
+    startCommand: npm run start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TZ
+        value: Asia/Tehran
+      - key: DATABASE_URL
+        fromDatabase:
+          name: arbix-pro-postgres
+          property: connectionString
+      - key: ARBIX_VAULT_SECRET
+        generateValue: true
+
+databases:
+  - name: arbix-pro-postgres
+    plan: free
+    databaseName: app_db
+    user: arbix_user

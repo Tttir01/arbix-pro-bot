@@ -1,0 +1,85 @@
+import { NextRequest, NextResponse } from "next/server";
+import { db } from "@/db";
+import { arbixConfig } from "@/db/schema";
+import { ensureArbixSeeded } from "@/lib/seed";
+import { processArbixBotCommand } from "@/lib/telegram-commands";
+import { answerTelegramCallbackQuery } from "@/lib/telegram";
+import { resolveEffectiveCredentials } from "@/lib/vault";
+
+export const dynamic = "force-dynamic";
+
+/**
+ * Standard Telegram Bot Webhook Receiver with strict Chat ID Whitelist Security:
+ * Supports both text commands and inline button callback_query clicks.
+ */
+export async function POST(request: NextRequest) {
+  try {
+    await ensureArbixSeeded();
+    const update = (await request.json()) as {
+      message?: {
+        text?: string;
+        chat?: { id?: number | string; username?: string };
+      };
+      callback_query?: {
+        id?: string;
+        data?: string;
+        message?: {
+          chat?: { id?: number | string; username?: string };
+        };
+      };
+    };
+
+    const [cfg] = await db.select().from(arbixConfig).limit(1);
+    const creds = resolveEffectiveCredentials(cfg);
+    const authorizedChatId = creds.telegramChatId.trim().toLowerCase();
+
+    if (update.callback_query?.data) {
+      const cbChat = update.callback_query.message?.chat;
+      const senderId = String(cbChat?.id ?? "").trim().toLowerCase();
+      const senderUser = cbChat?.username
+        ? `@${cbChat.username.toLowerCase()}`
+        : "";
+
+      if (
+        authorizedChatId &&
+        senderId !== authorizedChatId &&
+        senderUser !== authorizedChatId
+      ) {
+        return NextResponse.json({ ok: true });
+      }
+
+      if (update.callback_query.id) {
+        await answerTelegramCallbackQuery({
+          callbackQueryId: update.callback_query.id,
+          botToken: creds.telegramBotToken,
+        });
+      }
+      await processArbixBotCommand(update.callback_query.data);
+      return NextResponse.json({ ok: true });
+    }
+
+    const incomingText = update?.message?.text?.trim();
+    if (!incomingText) {
+      return NextResponse.json({ ok: true });
+    }
+
+    if (authorizedChatId) {
+      const senderId = String(update.message?.chat?.id ?? "")
+        .trim()
+        .toLowerCase();
+      const senderUser = update.message?.chat?.username
+        ? `@${update.message.chat.username.toLowerCase()}`
+        : "";
+
+      if (senderId !== authorizedChatId && senderUser !== authorizedChatId) {
+        return NextResponse.json({ ok: true });
+      }
+    }
+
+    await processArbixBotCommand(incomingText);
+    return NextResponse.json({ ok: true });
+  } catch (error) {
+    console.error("Telegram webhook error:", error);
+    return NextResponse.json({ ok: false }, { status: 200 });
+  }
+}

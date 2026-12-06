@@ -1,0 +1,38 @@
+services:
+  postgres:
+    image: docker.arvancloud.ir/library/postgres:16-alpine
+    container_name: arbix-postgres
+    restart: always
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: app_db
+      TZ: Asia/Tehran
+    volumes:
+      - arbix_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d app_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  arbix-pro:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: arbix-pro-app
+    restart: always
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${APP_PORT:-3000}:3000"
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/app_db
+      TZ: Asia/Tehran
+      NODE_ENV: production
+
+volumes:
+  arbix_pgdata:
