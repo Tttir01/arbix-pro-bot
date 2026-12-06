@@ -59,10 +59,12 @@ export const ARBIX_INLINE_MENU: TelegramInlineButton[][] = [
 
 export async function processArbixBotCommand(
   rawInput: string,
-  publicBaseUrl?: string
+  publicBaseUrl?: string,
+  returnOnly = false
 ): Promise<{
   replyText: string;
   deliveryStatus: "SENT" | "SIMULATED" | "FAILED";
+  inlineKeyboard?: TelegramInlineButton[][];
 }> {
   const parts = rawInput.trim().split(/\s+/);
   const cmd = (parts[0] ?? "").toLowerCase().split("@")[0];
@@ -481,6 +483,14 @@ export async function processArbixBotCommand(
     ? [...webAppRow, ...ARBIX_INLINE_MENU]
     : undefined;
 
+  if (returnOnly) {
+    return {
+      replyText,
+      deliveryStatus: "SIMULATED",
+      ...(finalKeyboard ? { inlineKeyboard: finalKeyboard } : {}),
+    };
+  }
+
   const res = await dispatchTelegramMessage({
     text: replyText,
     botToken: rawCfg?.telegramBotToken,
@@ -491,6 +501,7 @@ export async function processArbixBotCommand(
   return {
     replyText,
     deliveryStatus: res.deliveryStatus,
+    ...(finalKeyboard ? { inlineKeyboard: finalKeyboard } : {}),
   };
 }
 
