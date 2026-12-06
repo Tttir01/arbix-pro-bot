@@ -18,11 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Request short-lived GitHub identity token
-        id: oidc
-        env:
-          ACTIONS_ID_TOKEN_REQUEST_URL: ${{ env.ACTIONS_ID_TOKEN_REQUEST_URL }}
-          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ${{ env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }}
+      - name: Authenticate with GitHub OIDC and sync read-only balances
         run: |
           TOKEN_RESPONSE="$(curl --fail --silent --show-error \
             -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
@@ -33,12 +29,6 @@ jobs:
             exit 1
           fi
           echo "::add-mask::$OIDC_TOKEN"
-          echo "token=$OIDC_TOKEN" >> "$GITHUB_OUTPUT"
-
-      - name: Trigger secure read-only wallet sync
-        env:
-          OIDC_TOKEN: ${{ steps.oidc.outputs.token }}
-        run: |
           curl --fail --silent --show-error --max-time 55 \
             -X POST "https://arbix-pro-bot.onrender.com/api/bridge/sync" \
             -H "Authorization: Bearer $OIDC_TOKEN" \
