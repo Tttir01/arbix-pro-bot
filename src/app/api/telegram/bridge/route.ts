@@ -112,7 +112,7 @@ export async function POST(request: NextRequest) {
       const command = String(update?.command ?? "").trim();
       if (!Number.isSafeInteger(updateId) || updateId < 0 || !command || command.length > 4000) continue;
 
-      const normalizedCommand = command.toLowerCase().split(/\\s+/)[0].split("@")[0];
+      const normalizedCommand = command.toLowerCase().split(/\s+/)[0].split("@")[0];
       if (["/exec", "/exec_confirm", "/live_confirm"].includes(normalizedCommand)) {
         replies.push({
           updateId,
