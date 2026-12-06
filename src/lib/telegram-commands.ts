@@ -42,9 +42,18 @@ export const ARBIX_INLINE_MENU: TelegramInlineButton[][] = [
     { text: "🟢 واقعی (LIVE)", callback_data: "/live" },
   ],
   [
+    { text: "🌡 نقشه سود", callback_data: "/heatmap" },
+    { text: "⚖️ توازن دارایی", callback_data: "/rebalance" },
+    { text: "📈 رشد مرکب", callback_data: "/compound" },
+  ],
+  [
     { text: "🤖 ربات روشن", callback_data: "/autoon" },
     { text: "⏸ ربات خاموش", callback_data: "/autooff" },
-    { text: "🚨 قفل Kill", callback_data: "/kill" },
+    { text: "🚨 توقف اضطراری", callback_data: "/kill" },
+  ],
+  [
+    { text: "🔐 وضعیت امنیت", callback_data: "/vault" },
+    { text: "🔄 بروزرسانی منو", callback_data: "/menu" },
   ],
 ];
 
@@ -229,11 +238,23 @@ export async function processArbixBotCommand(
       .where(eq(arbixConfig.id, rawCfg.id));
     replyText = `🟡 فرمان تلگرام اجرا شد:\nحالت سامانه روی «معامله کاغذی (PAPER)» قرار گرفت.`;
   } else if (cmd === "/live" && rawCfg) {
+    replyText = [
+      "⚠️ تغییر به حالت LIVE فقط پس از تأیید جداگانه انجام می‌شود.",
+      "در این حالت فرمان اجرای سفارش می‌تواند به پل اجرایی ارسال شود.",
+      "برای تأیید، دکمه زیر را بزنید؛ در غیر این صورت PAPER را نگه دارید.",
+    ].join("\n");
+    customInlineKeyboard = [
+      [
+        { text: "✅ تأیید تغییر به LIVE", callback_data: "/live_confirm" },
+        { text: "↩️ لغو و ماندن در PAPER", callback_data: "/paper" },
+      ],
+    ];
+  } else if (cmd === "/live_confirm" && rawCfg) {
     await db
       .update(arbixConfig)
       .set({ tradingMode: "LIVE", updatedAt: new Date() })
       .where(eq(arbixConfig.id, rawCfg.id));
-    replyText = `🟢 فرمان تلگرام اجرا شد:\nحالت سامانه روی «معامله واقعی (LIVE)» قرار گرفت.`;
+    replyText = "🟢 حالت سامانه به LIVE تغییر کرد. اجرای سفارش همچنان فقط با فرمان جداگانه و پس از بررسی وضعیت پل ممکن است.";
   } else if (cmd === "/autoon" && rawCfg) {
     if (rawCfg.killSwitchActive) {
       replyText = `⛔️ سپر توقف اضطراری (Kill-Switch) فعال است! ابتدا دستور /unlock را ارسال کنید.`;
@@ -313,7 +334,30 @@ export async function processArbixBotCommand(
     replyText = nextComp
       ? `📈 رشد مرکب خودکار سود (Auto-Compounding) فعال شد.`
       : `⏸ رشد مرکب خودکار متوقف شد.`;
-  } else if (cmd === "/exec" && rawCfg) {
+  } else if ((cmd === "/exec" || cmd === "/exec_confirm") && rawCfg) {
+    if (cmd === "/exec") {
+      const best = [
+        ...workspace.snapshot.triangularOpportunities,
+        ...workspace.snapshot.twoWayOpportunities,
+      ].sort((a, b) => b.netProfitIrt - a.netProfitIrt)[0];
+      if (!best || best.netProfitIrt <= 0) {
+        replyText = "⏳ در این لحظه سیگنال سوددهی برای نمایش وجود ندارد.";
+      } else {
+        replyText = [
+          "⚠️ تأیید اجرای سیگنال",
+          `رمزارز: ${best.coin}`,
+          `مسیر: ${best.path}`,
+          `سرمایه: ${formatInt(best.capitalIrt)} تومان`,
+          `سود خالص تخمینی: ${formatSignedInt(best.netProfitIrt)} تومان (${formatSignedPct(best.netProfitPct)})`,
+          `حالت فعلی: ${workspace.config.tradingMode}`,
+          "این برآورد تضمین سود نیست. برای ادامه تأیید کنید.",
+        ].join("\n");
+        customInlineKeyboard = [[
+          { text: "✅ تأیید اجرا", callback_data: "/exec_confirm" },
+          { text: "❌ لغو", callback_data: "/menu" },
+        ]];
+      }
+    } else {
     if (rawCfg.killSwitchActive) {
       replyText = `⛔️ سپر توقف اضطراری (Kill-Switch) فعال است! ابتدا دستور /unlock را بزنید.`;
     } else {
@@ -402,6 +446,7 @@ export async function processArbixBotCommand(
           status: inserted.status,
         });
       }
+    }
     }
   } else {
     attachMenu = true;
