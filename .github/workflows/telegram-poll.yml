@@ -24,8 +24,6 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          ACTIONS_ID_TOKEN_REQUEST_URL: ${{ env.ACTIONS_ID_TOKEN_REQUEST_URL }}
-          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ${{ env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
@@ -108,5 +106,12 @@ jobs:
               --data-binary "$CHAT_PAYLOAD" \
               >/dev/null
           done
+
+          curl --fail --silent --show-error --max-time 20 \
+            -X POST "$API" \
+            -H "Authorization: Bearer $OIDC_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data-binary "$(jq -cn --argjson highest "$HIGHEST" '{action:"commit_cursor",highestUpdateId:$highest}')" \
+            >/dev/null
 
           echo "Telegram poll completed. Authorized replies: $(printf '%s' "$BRIDGE_RESPONSE" | jq '.replies | length')"
