@@ -1,0 +1,31 @@
+name: Arbix Read-only Wallet Bridge
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arbix-wallet-bridge
+  cancel-in-progress: true
+
+jobs:
+  wallet-sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Trigger secure read-only wallet sync
+        env:
+          ARBIX_BRIDGE_TOKEN: ${{ secrets.ARBIX_BRIDGE_TOKEN }}
+        run: |
+          if [ -z "$ARBIX_BRIDGE_TOKEN" ]; then
+            echo "::error::GitHub Actions secret ARBIX_BRIDGE_TOKEN is missing"
+            exit 1
+          fi
+          curl --fail --silent --show-error --max-time 55 \
+            -X POST "https://arbix-pro-bot.onrender.com/api/bridge/sync" \
+            -H "x-arbix-bridge-token: $ARBIX_BRIDGE_TOKEN" \
+            -H "Accept: application/json"
