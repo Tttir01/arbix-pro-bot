@@ -49,7 +49,7 @@ export const ARBIX_INLINE_MENU: TelegramInlineButton[][] = [
   [
     { text: "🤖 ربات روشن", callback_data: "/autoon" },
     { text: "⏸ ربات خاموش", callback_data: "/autooff" },
-    { text: "🚨 توقف اضطراری", callback_data: "/kill" },
+    { text: "🚨 قفل Kill", callback_data: "/kill" },
   ],
   [
     { text: "🔐 وضعیت امنیت", callback_data: "/vault" },
