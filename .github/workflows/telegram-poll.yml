@@ -1,0 +1,28 @@
+name: Arbix Telegram Command Poller
+
+on:
+  schedule:
+    - cron: "*/1 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arbix-telegram-poller
+  cancel-in-progress: true
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Wake scanner and poll authorized Telegram commands
+        run: |
+          set -euo pipefail
+          HTTP_CODE="$(curl --silent --show-error --max-time 45 \
+            -o /tmp/arbix-scanner-response.json \
+            -w "%{http_code}" \
+            "https://arbix-pro-bot.onrender.com/api/scanner")"
+          cat /tmp/arbix-scanner-response.json
+          test "$HTTP_CODE" = "200"
