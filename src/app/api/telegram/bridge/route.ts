@@ -85,11 +85,21 @@ export async function POST(request: NextRequest) {
     await ensureArbixSeeded();
     const body = await request.json();
     const highestUpdateId = Number(body?.highestUpdateId);
-    const updates = Array.isArray(body?.updates) ? body.updates.slice(0, 100) : [];
     if (!Number.isSafeInteger(highestUpdateId) || highestUpdateId < 0) {
       return NextResponse.json({ ok: false, error: "Invalid update cursor" }, { status: 400 });
     }
 
+    if (body?.action === "commit_cursor") {
+      const [cfg] = await db.select().from(arbixConfig).limit(1);
+      if (cfg && highestUpdateId > cfg.lastTelegramUpdateId) {
+        await db.update(arbixConfig)
+          .set({ lastTelegramUpdateId: highestUpdateId })
+          .where(eq(arbixConfig.id, cfg.id));
+      }
+      return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    const updates = Array.isArray(body?.updates) ? body.updates.slice(0, 100) : [];
     const replies: Array<{
       updateId: number;
       callbackQueryId?: string;
@@ -102,6 +112,16 @@ export async function POST(request: NextRequest) {
       const command = String(update?.command ?? "").trim();
       if (!Number.isSafeInteger(updateId) || updateId < 0 || !command || command.length > 4000) continue;
 
+      const normalizedCommand = command.toLowerCase().split(/\\s+/)[0].split("@")[0];
+      if (["/exec", "/exec_confirm", "/live_confirm"].includes(normalizedCommand)) {
+        replies.push({
+          updateId,
+          ...(typeof update?.callbackQueryId === "string" ? { callbackQueryId: update.callbackQueryId } : {}),
+          replyText: "⛔️ اجرای سفارش و تغییر به LIVE از مسیر آزمایشی تلگرام مسدود است. حالت PAPER حفظ می‌شود.",
+        });
+        continue;
+      }
+
       const result = await processArbixBotCommand(command, undefined, true);
       replies.push({
         updateId,
@@ -109,13 +129,6 @@ export async function POST(request: NextRequest) {
         replyText: result.replyText,
         ...(result.inlineKeyboard ? { inlineKeyboard: result.inlineKeyboard } : {}),
       });
-    }
-
-    const [cfg] = await db.select().from(arbixConfig).limit(1);
-    if (cfg && highestUpdateId > cfg.lastTelegramUpdateId) {
-      await db.update(arbixConfig)
-        .set({ lastTelegramUpdateId: highestUpdateId })
-        .where(eq(arbixConfig.id, cfg.id));
     }
 
     return NextResponse.json({ ok: true, replies }, { headers: { "Cache-Control": "no-store" } });
