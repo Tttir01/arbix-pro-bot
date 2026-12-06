@@ -21,7 +21,6 @@ jobs:
     env:
       # Build-time placeholder only. CI never connects to a real database.
       DATABASE_URL: postgres://ci:ci@127.0.0.1:5432/ci
-      NODE_ENV: production
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -31,7 +30,7 @@ jobs:
           node-version: 22
           cache: npm
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --include=dev
       - name: Typecheck
         run: npm run typecheck
       - name: Build
