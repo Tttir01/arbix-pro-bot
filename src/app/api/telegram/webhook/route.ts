@@ -33,6 +33,11 @@ export async function POST(request: NextRequest) {
     const creds = resolveEffectiveCredentials(cfg);
     const authorizedChatId = creds.telegramChatId.trim().toLowerCase();
 
+    // Fail closed: never process commands or callbacks until an owner Chat ID is configured.
+    if (!authorizedChatId) {
+      return NextResponse.json({ ok: false, error: "Telegram owner is not configured" }, { status: 403 });
+    }
+
     if (update.callback_query?.data) {
       const cbChat = update.callback_query.message?.chat;
       const senderId = String(cbChat?.id ?? "").trim().toLowerCase();
