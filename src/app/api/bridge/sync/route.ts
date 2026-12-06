@@ -21,16 +21,20 @@ async function authorizationFailure(request: NextRequest): Promise<string | null
     if (header.alg !== "RS256" || typeof header.kid !== "string") return "invalid_token_header";
 
     const now = Math.floor(Date.now() / 1000);
-    if (
-      claims.iss !== "https://token.actions.githubusercontent.com" ||
-      claims.aud !== "arbix-pro-wallet-sync" ||
-      claims.repository !== "Tttir01/arbix-pro-bot" ||
-      claims.ref !== "refs/heads/main" ||
-      claims.sub !== "repo:Tttir01/arbix-pro-bot:ref:refs/heads/main" ||
-      !["schedule", "workflow_dispatch"].includes(claims.event_name) ||
-      !Number.isFinite(claims.exp) || claims.exp <= now ||
-      !Number.isFinite(claims.iat) || claims.iat > now + 60 || now - claims.iat > 600
-    ) return "token_claims_rejected";
+    const failedClaims = [
+      claims.iss !== "https://token.actions.githubusercontent.com" && "issuer",
+      claims.aud !== "arbix-pro-wallet-sync" && "audience",
+      claims.repository !== "Tttir01/arbix-pro-bot" && "repository",
+      claims.ref !== "refs/heads/main" && "ref",
+      claims.sub !== "repo:Tttir01/arbix-pro-bot:ref:refs/heads/main" && "subject",
+      !["schedule", "workflow_dispatch"].includes(claims.event_name) && "event",
+      (!Number.isFinite(claims.exp) || claims.exp <= now) && "expiration",
+      (!Number.isFinite(claims.iat) || claims.iat > now + 60 || now - claims.iat > 600) && "issued_at",
+    ].filter(Boolean);
+    if (failedClaims.length) {
+      console.warn("Wallet bridge OIDC claim checks failed:", failedClaims.join(","));
+      return "token_claims_rejected";
+    }
 
     const jwksResponse = await fetch("https://token.actions.githubusercontent.com/.well-known/jwks", {
       cache: "no-store",
