@@ -10,7 +10,8 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 async function authorized(request: NextRequest): Promise<boolean> {
-  const token = (request.headers.get("authorization") ?? "").replace(/^Bearer\\s+/i, "").trim();
+  const authorization = (request.headers.get("authorization") ?? "").trim();
+  const token = authorization.toLowerCase().startsWith("bearer ") ? authorization.slice(7).trim() : "";
   const parts = token.split(".");
   if (parts.length !== 3) return false;
 
