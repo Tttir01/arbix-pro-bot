@@ -26,7 +26,6 @@ async function authorizationFailure(request: NextRequest): Promise<string | null
       claims.aud !== "arbix-pro-wallet-sync" && "audience",
       claims.repository !== "Tttir01/arbix-pro-bot" && "repository",
       claims.ref !== "refs/heads/main" && "ref",
-      claims.sub !== "repo:Tttir01/arbix-pro-bot:ref:refs/heads/main" && "subject",
       !["schedule", "workflow_dispatch"].includes(claims.event_name) && "event",
       (!Number.isFinite(claims.exp) || claims.exp <= now) && "expiration",
       (!Number.isFinite(claims.iat) || claims.iat > now + 60 || now - claims.iat > 600) && "issued_at",
