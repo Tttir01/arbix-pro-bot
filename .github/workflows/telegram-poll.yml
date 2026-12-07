@@ -43,7 +43,7 @@ jobs:
           echo "::add-mask::$OIDC_TOKEN"
 
           API="https://arbix-pro-bot.onrender.com/api/telegram/bridge"
-          CURSOR_JSON="$(curl --fail --silent --show-error --max-time 20 \
+          CURSOR_JSON="$(curl --fail --silent --show-error --retry 2 --retry-all-errors --retry-delay 4 --max-time 35 \
             -H "Authorization: Bearer $OIDC_TOKEN" "$API")"
           OFFSET="$(printf '%s' "$CURSOR_JSON" | jq -r '.lastUpdateId + 1')"
 
