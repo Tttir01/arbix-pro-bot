@@ -67,9 +67,15 @@ jobs:
           HIGHEST="$(jq -r '[.result[].update_id] | max // 0' "$UPDATES_FILE")"
           AUTH_UPDATES="$(jq -c --arg chat "$TELEGRAM_CHAT_ID" '
             [.result[] |
-              if ((.message.chat.id? // "" | tostring) == $chat) and (.message.text? != null) then
+              if ((.message.chat.id? // "" | tostring) == $chat)
+                 and (.message.chat.type? == "private")
+                 and ((.message.from.id? // "" | tostring) == $chat)
+                 and (.message.text? != null) then
                 {updateId:.update_id, command:.message.text}
-              elif ((.callback_query.message.chat.id? // "" | tostring) == $chat) and (.callback_query.data? != null) then
+              elif ((.callback_query.message.chat.id? // "" | tostring) == $chat)
+                 and (.callback_query.message.chat.type? == "private")
+                 and ((.callback_query.from.id? // "" | tostring) == $chat)
+                 and (.callback_query.data? != null) then
                 {updateId:.update_id, command:.callback_query.data, callbackQueryId:.callback_query.id}
               else empty end
             ]' "$UPDATES_FILE")"
