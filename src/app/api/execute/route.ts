@@ -30,6 +30,21 @@ export async function POST(request: NextRequest) {
     const [cfg] = await db.select().from(arbixConfig).limit(1);
     const mode = cfg?.tradingMode === "LIVE" ? "LIVE" : "PAPER";
 
+    // Fail closed: this public API route has no authenticated owner session.
+    // Never allow it to submit real exchange orders until request authentication,
+    // order idempotency, and fill/recovery controls are implemented and verified.
+    if (mode === "LIVE") {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: "LIVE_EXECUTION_LOCKED",
+          error:
+            "معامله واقعی از این مسیر قفل است؛ مسیر فعلی احراز هویت مالک و بازیابی امن سفارش ناقص را تضمین نمی‌کند. حالت PAPER را انتخاب کنید.",
+        },
+        { status: 403, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
     if (cfg?.killSwitchActive) {
       return NextResponse.json(
         {
