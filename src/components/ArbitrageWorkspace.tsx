@@ -577,27 +577,34 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
             <div className="flex flex-wrap items-center gap-5">
               <div className="flex items-center gap-2">
                 <span className="h-2 w-2 rounded-full bg-sky-400" />
-                <span className="text-slate-400">تتر والکس (USDT/IRT):</span>
+                <span className="text-slate-400">نرخ تتر والکس (USDT/IRT):</span>
                 <span className="font-num font-bold text-sky-300" dir="ltr">
-                  {formatInt(data.snapshot.wallexUsdtIrt.last)} ت
+                  {data.snapshot.marketDataQuality.wallexStableQuoteObserved
+                    ? `${formatInt(data.snapshot.wallexUsdtIrt.last)} ت`
+                    : "نرخ مشاهده‌شده موجود نیست"}
                 </span>
               </div>
 
               <div className="flex items-center gap-2">
                 <span className="h-2 w-2 rounded-full bg-purple-400" />
-                <span className="text-slate-400">تتر نوبیتکس (USDT/IRT):</span>
+                <span className="text-slate-400">نرخ تتر نوبیتکس (USDT/IRT):</span>
                 <span className="font-num font-bold text-purple-300" dir="ltr">
-                  {formatInt(data.snapshot.nobitexUsdtIrt.last)} ت
+                  {data.snapshot.marketDataQuality.nobitexStableQuoteObserved
+                    ? `${formatInt(data.snapshot.nobitexUsdtIrt.last)} ت`
+                    : "نرخ مشاهده‌شده موجود نیست"}
                 </span>
               </div>
 
               <div className="flex items-center gap-1.5">
-                <span className="text-slate-400">اختلاف لحظه‌ای تتر دو صرافی:</span>
+                <span className="text-slate-400">اختلاف تتر دو صرافی:</span>
                 <span
-                  className="font-num rounded bg-emerald-500/15 px-2 py-0.5 font-bold text-emerald-300"
+                  className="font-num rounded bg-amber-500/15 px-2 py-0.5 font-bold text-amber-200"
                   dir="ltr"
                 >
-                  {formatInt(Math.abs(data.snapshot.usdtDiffToman))} تومان
+                  {data.snapshot.marketDataQuality.wallexStableQuoteObserved &&
+                  data.snapshot.marketDataQuality.nobitexStableQuoteObserved
+                    ? `${formatInt(Math.abs(data.snapshot.usdtDiffToman))} تومان`
+                    : "قابل محاسبه نیست؛ نرخ مشاهده‌شدهٔ هر دو لازم است"}
                 </span>
               </div>
             </div>
