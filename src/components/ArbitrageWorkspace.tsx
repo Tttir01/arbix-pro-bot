@@ -218,7 +218,11 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
     const best = candidates[0];
     if (best) {
       lastAutoExecRef.current = now;
-      executeOpportunityNow(best, true);
+      // Defer the action out of the effect body; execution updates UI state.
+      const timer = window.setTimeout(() => {
+        void executeOpportunityNow(best, true);
+      }, 0);
+      return () => window.clearTimeout(timer);
     }
   }, [
     data.config.autoExecuteEnabled,

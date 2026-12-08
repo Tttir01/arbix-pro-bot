@@ -6,7 +6,7 @@
   }
 
   body {
-    font-family: var(--font-vazirmatn), system-ui, -apple-system, sans-serif;
+    font-family: "Vazirmatn Variable", system-ui, -apple-system, sans-serif;
     background-color: #070b14;
     background-image: radial-gradient(
         circle at 85% 0%,
@@ -23,7 +23,7 @@
 }
 
 .font-num {
-  font-family: var(--font-mono-num), var(--font-vazirmatn), monospace;
+  font-family: "JetBrains Mono Variable", "Vazirmatn Variable", monospace;
   font-variant-numeric: tabular-nums;
 }
 
