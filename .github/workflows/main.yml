@@ -35,3 +35,7 @@ jobs:
         run: npm run typecheck
       - name: Build
         run: npm run build
+      - name: Verify production dependency set
+        run: |
+          npm prune --omit=dev --legacy-peer-deps
+          npm audit --omit=dev
