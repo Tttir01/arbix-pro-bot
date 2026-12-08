@@ -45,6 +45,7 @@ export function WalletsAndConfigPanel({
     config.telegramAutoSend
   );
   const [verifyingTg, setVerifyingTg] = useState(false);
+  const [registeringTgWebhook, setRegisteringTgWebhook] = useState(false);
   const [tgVerifyStatus, setTgVerifyStatus] = useState<{
     ok: boolean;
     text: string;
@@ -219,6 +220,29 @@ export function WalletsAndConfigPanel({
       }
     } finally {
       setVerifyingTg(false);
+    }
+  }
+
+  async function handleRegisterTelegramWebhook() {
+    setRegisteringTgWebhook(true);
+    setTgVerifyStatus(null);
+    try {
+      const res = await fetch("/api/telegram", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "register_webhook" }),
+      });
+      const json = await res.json();
+      setTgVerifyStatus({
+        ok: Boolean(json.ok),
+        text: json.ok
+          ? "وبهوک امن ثبت شد؛ کلیک دکمه‌های تلگرام باید فوری پاسخ بگیرد."
+          : json.error || "ثبت وبهوک ناموفق بود.",
+      });
+    } catch {
+      setTgVerifyStatus({ ok: false, text: "ارتباط با سرور برای ثبت وبهوک ناموفق بود." });
+    } finally {
+      setRegisteringTgWebhook(false);
     }
   }
 
@@ -543,6 +567,22 @@ export function WalletsAndConfigPanel({
                 {verifyingTg
                   ? "در حال استعلام از api.telegram.org..."
                   : "تست اتصال واقعی و ارسال پیام آزمایشی"}
+              </span>
+            </button>
+            <p className="text-[11px] leading-5 text-slate-400">
+              مسیر فعلی GitHub Actions ممکن است تا ۵ دقیقه تأخیر داشته باشد. برای پاسخ فوری دکمه‌ها، secret امن وبهوک باید روی سرور تنظیم شده باشد.
+            </p>
+            <button
+              type="button"
+              disabled={registeringTgWebhook || verifyingTg}
+              onClick={handleRegisterTelegramWebhook}
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 py-2.5 font-bold text-emerald-300 transition hover:bg-emerald-500/25 disabled:opacity-50"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>
+                {registeringTgWebhook
+                  ? "در حال فعال‌سازی پاسخ فوری..."
+                  : "فعال‌سازی پاسخ فوری دکمه‌های تلگرام"}
               </span>
             </button>
           </div>

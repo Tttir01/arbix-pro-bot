@@ -8,6 +8,7 @@ import {
   dispatchTelegramMessage,
   verifyTelegramBot,
 } from "@/lib/telegram";
+import { registerTelegramWebhook } from "@/lib/telegram-webhook";
 import { buildArbixTelegramReport } from "@/lib/format";
 import { processArbixBotCommand } from "@/lib/telegram-commands";
 import { encryptSecret, resolveEffectiveCredentials } from "@/lib/vault";
@@ -21,6 +22,23 @@ export async function POST(request: NextRequest) {
     const action = String(body.action || "");
     const [cfg] = await db.select().from(arbixConfig).limit(1);
     const creds = resolveEffectiveCredentials(cfg);
+
+    if (action === "register_webhook") {
+      if (!creds.telegramBotToken || !creds.telegramChatId) {
+        return NextResponse.json(
+          { ok: false, error: "ابتدا Bot Token و Chat ID را ذخیره کنید." },
+          { status: 400 }
+        );
+      }
+
+      const result = await registerTelegramWebhook({
+        botToken: creds.telegramBotToken,
+        apiBaseUrl: cfg?.telegramApiBaseUrl,
+        publicBaseUrl:
+          process.env.RENDER_EXTERNAL_URL || process.env.NEXT_PUBLIC_APP_URL,
+      });
+      return NextResponse.json(result, { status: result.ok ? 200 : 400 });
+    }
 
     if (action === "verify") {
       const token =

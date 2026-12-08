@@ -34,13 +34,15 @@ export async function POST(request: NextRequest) {
     const update = (await request.json()) as {
       message?: {
         text?: string;
-        chat?: { id?: number | string; username?: string };
+        from?: { id?: number | string };
+        chat?: { id?: number | string; username?: string; type?: string };
       };
       callback_query?: {
         id?: string;
         data?: string;
+        from?: { id?: number | string };
         message?: {
-          chat?: { id?: number | string; username?: string };
+          chat?: { id?: number | string; username?: string; type?: string };
         };
       };
     };
@@ -57,14 +59,12 @@ export async function POST(request: NextRequest) {
     if (update.callback_query?.data) {
       const cbChat = update.callback_query.message?.chat;
       const senderId = String(cbChat?.id ?? "").trim().toLowerCase();
-      const senderUser = cbChat?.username
-        ? `@${cbChat.username.toLowerCase()}`
-        : "";
+      const actorId = String(update.callback_query.from?.id ?? "").trim().toLowerCase();
 
       if (
-        authorizedChatId &&
-        senderId !== authorizedChatId &&
-        senderUser !== authorizedChatId
+        cbChat?.type !== "private" ||
+        senderId !== authorizedChatId ||
+        actorId !== authorizedChatId
       ) {
         return NextResponse.json({ ok: true });
       }
@@ -84,17 +84,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ ok: true });
     }
 
-    if (authorizedChatId) {
-      const senderId = String(update.message?.chat?.id ?? "")
-        .trim()
-        .toLowerCase();
-      const senderUser = update.message?.chat?.username
-        ? `@${update.message.chat.username.toLowerCase()}`
-        : "";
-
-      if (senderId !== authorizedChatId && senderUser !== authorizedChatId) {
-        return NextResponse.json({ ok: true });
-      }
+    const senderId = String(update.message?.chat?.id ?? "").trim().toLowerCase();
+    const actorId = String(update.message?.from?.id ?? "").trim().toLowerCase();
+    if (
+      update.message?.chat?.type !== "private" ||
+      senderId !== authorizedChatId ||
+      actorId !== authorizedChatId
+    ) {
+      return NextResponse.json({ ok: true });
     }
 
     await processArbixBotCommand(incomingText);
