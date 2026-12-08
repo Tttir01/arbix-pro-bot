@@ -442,7 +442,7 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
                 </button>
               </div>
               <p className="mt-0.5 text-[11px] leading-5 text-amber-100/80">
-                برآورد PAPER • قیمت مشاهده‌شده {data.snapshot.marketDataQuality.observedExchangeQuoteCount}/{data.snapshot.marketDataQuality.expectedExchangeQuoteCount} • تازگی زمان منبع تأیید نشده • عمق بازار مدل‌شده، نه L2 تأییدشده • زمان پاسخ والکس:{" "}
+                برآورد PAPER • قیمت مشاهده‌شده {data.snapshot.marketDataQuality.observedExchangeQuoteCount}/{data.snapshot.marketDataQuality.expectedExchangeQuoteCount} • عمر feed محلی: {data.snapshot.marketDataQuality.localFeedAgeMs === null ? "نامشخص" : `${data.snapshot.marketDataQuality.localFeedAgeMs}ms`} • زمان منبع تأییدنشده / عمق مدل‌شده • نمایش فرصت و ماتریس مسدود؛ {data.snapshot.stats.suppressedOpportunityCount} محاسبه منتشر نشد • پاسخ والکس:{" "}
                 <span className="font-num text-slate-300">
                   {data.snapshot.stats.wallexLatencyMeasured ? `${data.snapshot.stats.wallexLatencyMs}ms` : "نامشخص"}
                 </span>{" "}

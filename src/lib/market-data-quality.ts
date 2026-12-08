@@ -1,3 +1,5 @@
+export const MAX_LOCAL_FEED_AGE_MS = 5_000;
+
 export interface MarketDataQualityInput {
   coinCount: number;
   wallexStableQuoteObserved: boolean;
@@ -7,21 +9,28 @@ export interface MarketDataQualityInput {
   nobitexCoinIrtQuoteCount: number;
   nobitexCoinUsdtQuoteCount: number;
   globalReferenceQuoteCount: number;
+  invalidQuoteCount?: number;
   observedAtMs: number;
+  nowMs?: number;
 }
 
 export interface MarketDataQuality {
-  observedAt: string;
+  observedAt: string | null;
+  localFeedAgeMs: number | null;
+  localFeedFresh: boolean;
   observedExchangeQuoteCount: number;
   expectedExchangeQuoteCount: number;
   observedGlobalReferenceQuoteCount: number;
   expectedGlobalReferenceQuoteCount: number;
   estimatedQuoteCount: number;
+  invalidQuoteCount: number;
   wallexStableQuoteObserved: boolean;
   nobitexStableQuoteObserved: boolean;
   sourceTimestampVerified: false;
   orderBookDepth: "MODELED_ESTIMATE";
+  opportunityReportingEligible: false;
   liveExecutionEligible: false;
+  opportunityReportingBlockedReasons: string[];
 }
 
 function boundedCount(value: number, maximum: number): number {
@@ -30,9 +39,35 @@ function boundedCount(value: number, maximum: number): number {
 }
 
 /**
- * Describes the scanner's observed quote coverage without asserting exchange
- * timestamps or order-book depth. The current engine models missing quotes and
- * every depth ladder, so this summary can never mark a snapshot LIVE-ready.
+ * A safe, finite, non-crossed best bid/ask quote. It is still only a ticker;
+ * validating shape does not make its exchange timestamp or depth trustworthy.
+ */
+export interface NormalizedMarketQuote {
+  bid: number;
+  ask: number;
+  last: number;
+}
+
+export function normalizeMarketQuote(value: unknown): NormalizedMarketQuote | null {
+  if (!value || typeof value !== "object") return null;
+  const quote = value as Record<string, unknown>;
+  const bid = Number(quote.bid);
+  const ask = Number(quote.ask);
+  const last = Number(quote.last);
+  if (!Number.isFinite(bid) || !Number.isFinite(ask) || bid <= 0 || ask <= 0 || bid > ask) {
+    return null;
+  }
+  return {
+    bid,
+    ask,
+    last: Number.isFinite(last) && last > 0 ? last : (bid + ask) / 2,
+  };
+}
+
+/**
+ * Describes observed ticker coverage without asserting exchange timestamps or
+ * order-book depth. Opportunity reporting remains fail-closed until source
+ * timestamps and real L2 data are independently verified.
  */
 export function summarizeMarketDataQuality(
   input: MarketDataQualityInput
@@ -40,7 +75,6 @@ export function summarizeMarketDataQuality(
   const coinCount = boundedCount(input.coinCount, 10_000);
   const expectedPerExchange = 1 + coinCount * 2;
   const expectedGlobalReferenceQuoteCount = coinCount;
-
   const observedExchangeQuoteCount = Math.min(
     expectedPerExchange * 2,
     Number(input.wallexStableQuoteObserved) +
@@ -59,17 +93,39 @@ export function summarizeMarketDataQuality(
     expectedExchangeQuoteCount - observedExchangeQuoteCount +
     expectedGlobalReferenceQuoteCount - observedGlobalReferenceQuoteCount;
 
+  const nowMs = input.nowMs ?? Date.now();
+  const validObservedAt =
+    Number.isFinite(input.observedAtMs) &&
+    input.observedAtMs > 0 &&
+    input.observedAtMs <= 8.64e15;
+  const localFeedAgeMs = validObservedAt ? Math.max(0, nowMs - input.observedAtMs) : null;
+  const localFeedFresh =
+    localFeedAgeMs !== null &&
+    nowMs >= input.observedAtMs &&
+    localFeedAgeMs <= MAX_LOCAL_FEED_AGE_MS;
+  const invalidQuoteCount = boundedCount(input.invalidQuoteCount ?? 0, expectedExchangeQuoteCount + expectedGlobalReferenceQuoteCount);
+  const blockedReasons: string[] = [];
+  if (!localFeedFresh) blockedReasons.push("LOCAL_FEED_STALE_OR_UNKNOWN");
+  if (estimatedQuoteCount > 0) blockedReasons.push("MISSING_OR_ESTIMATED_QUOTES");
+  if (invalidQuoteCount > 0) blockedReasons.push("INVALID_QUOTES_REJECTED");
+  blockedReasons.push("EXCHANGE_SOURCE_TIMESTAMP_UNVERIFIED", "ORDER_BOOK_DEPTH_MODELED");
+
   return {
-    observedAt: new Date(Number.isFinite(input.observedAtMs) ? input.observedAtMs : 0).toISOString(),
+    observedAt: validObservedAt ? new Date(input.observedAtMs).toISOString() : null,
+    localFeedAgeMs,
+    localFeedFresh,
     observedExchangeQuoteCount,
     expectedExchangeQuoteCount,
     observedGlobalReferenceQuoteCount,
     expectedGlobalReferenceQuoteCount,
     estimatedQuoteCount,
+    invalidQuoteCount,
     wallexStableQuoteObserved: input.wallexStableQuoteObserved,
     nobitexStableQuoteObserved: input.nobitexStableQuoteObserved,
     sourceTimestampVerified: false,
     orderBookDepth: "MODELED_ESTIMATE",
+    opportunityReportingEligible: false,
     liveExecutionEligible: false,
+    opportunityReportingBlockedReasons: blockedReasons,
   };
 }
