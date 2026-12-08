@@ -3,11 +3,17 @@ import { NextRequest, NextResponse } from "next/server";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
-  const proto = request.headers.get("x-forwarded-proto") || "https";
-  const host =
-    request.headers.get("x-forwarded-host") ||
-    request.headers.get("host") ||
-    "localhost:3000";
+  const requestedProto =
+    request.headers.get("x-forwarded-proto")?.split(",")[0].trim().toLowerCase() ||
+    request.nextUrl.protocol.replace(":", "");
+  const proto = requestedProto === "http" ? "http" : "https";
+  const requestedHost =
+    request.headers.get("x-forwarded-host")?.split(",")[0].trim() ||
+    request.headers.get("host")?.trim() ||
+    request.nextUrl.host;
+  const host = /^[a-zA-Z0-9.-]+(?::[0-9]{1,5})?$/.test(requestedHost)
+    ? requestedHost
+    : request.nextUrl.host;
   const baseUrl = `${proto}://${host}`;
 
   const installerScript = `#!/usr/bin/env bash

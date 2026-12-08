@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { arbixConfig } from "@/db/schema";
@@ -13,6 +14,21 @@ export const dynamic = "force-dynamic";
  * Supports both text commands and inline button callback_query clicks.
  */
 export async function POST(request: NextRequest) {
+  const expectedSecret = process.env.ARBIX_TELEGRAM_WEBHOOK_SECRET ?? "";
+  const suppliedSecret = request.headers.get("x-telegram-bot-api-secret-token") ?? "";
+  const expectedBytes = Buffer.from(expectedSecret, "utf8");
+  const suppliedBytes = Buffer.from(suppliedSecret, "utf8");
+  if (
+    expectedBytes.length < 32 ||
+    expectedBytes.length !== suppliedBytes.length ||
+    !timingSafeEqual(expectedBytes, suppliedBytes)
+  ) {
+    return NextResponse.json(
+      { ok: false, error: "Webhook authentication failed" },
+      { status: 401, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
   try {
     await ensureArbixSeeded();
     const update = (await request.json()) as {
