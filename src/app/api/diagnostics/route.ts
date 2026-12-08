@@ -29,7 +29,7 @@ export async function GET() {
       titleFa: "پایگاه داده PostgreSQL",
       status: "OK",
       latencyMs: Math.max(1, Date.now() - tDb),
-      detailFa: "جداول رمزشده AES-256-GCM و صف سفارشات فعال و سالم است.",
+      detailFa: "پایگاه داده پاسخ‌گو است؛ این بررسی تأییدکنندهٔ آمادگی سفارش LIVE نیست (LIVE قفل است).",
     });
 
     const [cfg] = await db.select().from(arbixConfig).limit(1);
@@ -106,12 +106,10 @@ export async function GET() {
       if (r.ok) {
         checks.push({
           key: "wallex",
-          titleFa: "هسته صرافی والکس (Wallex)",
-          status: creds.wallexApiKey ? "OK" : "WARN",
+          titleFa: "فید عمومی بازار والکس (فقط خواندنی)",
+          status: "OK",
           latencyMs: Math.max(8, Date.now() - tWlx),
-          detailFa: creds.wallexApiKey
-            ? "اتصال مستقیم سرور ایران + کلید API ثبت‌شده است."
-            : "اتصال مستقیم برقرار است؛ کلید API والکس را وارد کنید.",
+          detailFa: "فقط endpoint عمومی بازار پاسخ داد؛ هیچ موجودی احراز‌شده یا سفارش بررسی نشد. LIVE قفل است.",
         });
       } else {
         throw new Error(`HTTP ${r.status}`);
@@ -119,12 +117,12 @@ export async function GET() {
     } catch {
       checks.push({
         key: "wallex",
-        titleFa: "هسته صرافی والکس (Wallex)",
-        status: bridgeActive ? "OK" : "WARN",
+        titleFa: "فید عمومی بازار والکس (فقط خواندنی)",
+        status: "WARN",
         latencyMs: Date.now() - tWlx,
         detailFa: bridgeActive
-          ? "متصل از طریق پل ایران (IP ایران فعال است)."
-          : "IP سرور ابری خارجی است؛ برای معامله واقعی از «رله مرورگر / پل رایگان گوشی» استفاده کنید.",
+          ? "فید عمومی بازار پاسخ نداد؛ heartbeat پل فقط همگام‌سازی موجودی read-only را نشان می‌دهد، نه آمادگی اجرا. LIVE قفل است."
+          : "فید عمومی بازار در دسترس نیست. پل یا کلید API راهکار فعال‌سازی LIVE نیست؛ LIVE قفل است.",
       });
     }
 
@@ -144,12 +142,10 @@ export async function GET() {
       if (r.ok) {
         checks.push({
           key: "nobitex",
-          titleFa: "هسته صرافی نوبیتکس (Nobitex)",
-          status: creds.nobitexApiToken ? "OK" : "WARN",
+          titleFa: "فید عمومی بازار نوبیتکس (فقط خواندنی)",
+          status: "OK",
           latencyMs: Math.max(8, Date.now() - tNbx),
-          detailFa: creds.nobitexApiToken
-            ? "اتصال مستقیم سرور ایران + توکن API ثبت‌شده است."
-            : "اتصال مستقیم برقرار است؛ توکن API نوبیتکس را وارد کنید.",
+          detailFa: "فقط endpoint عمومی بازار پاسخ داد؛ هیچ موجودی احراز‌شده یا سفارش بررسی نشد. LIVE قفل است.",
         });
       } else {
         throw new Error(`HTTP ${r.status}`);
@@ -157,12 +153,12 @@ export async function GET() {
     } catch {
       checks.push({
         key: "nobitex",
-        titleFa: "هسته صرافی نوبیتکس (Nobitex)",
-        status: bridgeActive ? "OK" : "WARN",
+        titleFa: "فید عمومی بازار نوبیتکس (فقط خواندنی)",
+        status: "WARN",
         latencyMs: Date.now() - tNbx,
         detailFa: bridgeActive
-          ? "متصل از طریق پل ایران (IP ایران فعال است)."
-          : "IP سرور ابری خارجی است؛ برای معامله واقعی از «رله مرورگر / پل رایگان گوشی» استفاده کنید.",
+          ? "فید عمومی بازار پاسخ نداد؛ heartbeat پل فقط همگام‌سازی موجودی read-only را نشان می‌دهد، نه آمادگی اجرا. LIVE قفل است."
+          : "فید عمومی بازار در دسترس نیست. پل یا کلید API راهکار فعال‌سازی LIVE نیست؛ LIVE قفل است.",
       });
     }
 

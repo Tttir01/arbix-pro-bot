@@ -265,7 +265,7 @@ export function BacktestAndSimulatorPanel({
     const path = `IRT → ${simCoin.toUpperCase()} → USDT → IRT`;
 
     const reportPreview = buildArbixTelegramReport({
-      mode: config.tradingMode,
+      mode: "PAPER",
       strategyLabel,
       path,
       capitalIrt: safeCap,
@@ -274,7 +274,7 @@ export function BacktestAndSimulatorPanel({
       totalFeeIrt,
       slippageIrt,
       executionMs: 311,
-      status: "FILLED",
+      status: "SIMULATED",
     });
 
     return {
@@ -305,7 +305,6 @@ export function BacktestAndSimulatorPanel({
     config.wallexUsdtFeePct,
     config.nobitexIrtFeePct,
     config.nobitexUsdtFeePct,
-    config.tradingMode,
   ]);
 
   function handleLoadLiveCoinRates(targetCoin: string, ex: "wallex" | "nobitex") {
@@ -373,7 +372,7 @@ export function BacktestAndSimulatorPanel({
           slippageIrt: manualSim.slippageIrt,
           netProfitIrt: manualSim.netProfitIrt,
           estimatedExecutionMs: 311,
-          status: "FILLED",
+          status: "SIMULATED",
           legs: [
             {
               step: 1,
@@ -446,7 +445,7 @@ export function BacktestAndSimulatorPanel({
                 بک‌تست و بهینه‌ساز استراتژی‌های والکس و نوبیتکس
               </h2>
               <p className="text-xs text-slate-400">
-                ارزیابی بازده خالص تومانی، تعداد سیگنال‌های FILLED و افت سرمایه پیش از روشن کردن ربات خودکار
+                برآورد تاریخی با داده‌های در دسترس؛ معاملات فرضی‌اند و سود آینده یا اجرای صرافی را تضمین نمی‌کنند.
               </p>
             </div>
           </div>
@@ -598,9 +597,9 @@ export function BacktestAndSimulatorPanel({
               </div>
 
               <div className="rounded-xl border border-slate-800 bg-[#070B14] p-3.5">
-                <div className="text-[11px] text-slate-400">تعداد معاملات FILLED</div>
+                <div className="text-[11px] text-slate-400">تعداد معاملات فرضی در بک‌تست</div>
                 <div className="font-num mt-1 text-base font-extrabold text-white" dir="ltr">
-                  {backtestResult.filledCount} سفارش
+                  {backtestResult.filledCount} سناریو
                 </div>
                 <div className="font-num mt-0.5 text-[11px] text-sky-300" dir="ltr">
                   Win {Math.round(backtestResult.winRatePct)}%
@@ -791,7 +790,7 @@ export function BacktestAndSimulatorPanel({
                 <strong className="font-num">
                   {formatInt(manualSim.breakEvenCoinIrtAsk)}
                 </strong>{" "}
-                تومان وارد سود خالص قطعی می‌شود. (قیمت فعلی ورودی:{" "}
+                در مدل فعلی ممکن است سود خالص برآورد شود؛ این سطح تضمین سود نیست. (قیمت فعلی ورودی:{" "}
                 <strong className="font-num">{formatCoinPriceUsdt(simCoinUsdtBid)}</strong>{" "}
                 USDT)
               </p>
@@ -820,8 +819,8 @@ export function BacktestAndSimulatorPanel({
               <Zap className="h-4 w-4" />
               <span>
                 {simExecuting
-                  ? "در حال اجرا..."
-                  : "ثبت و اجرای این سناریو (FILLED) + ارسال تلگرام"}
+                  ? "در حال ثبت شبیه‌سازی..."
+                  : "ثبت شبیه‌سازی PAPER + گزارش تلگرام"}
               </span>
               <CheckCircle2 className="h-4 w-4" />
             </button>

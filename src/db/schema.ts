@@ -97,7 +97,7 @@ export const arbixExecutions = pgTable("arbix_executions", {
   netProfitIrt: doublePrecision("net_profit_irt").notNull(),
   netProfitPct: doublePrecision("net_profit_pct").notNull(),
   executionMs: integer("execution_ms").notNull().default(311),
-  status: text("status").notNull().default("FILLED"), // "FILLED" | "PARTIAL" | "REJECTED"
+  status: text("status").notNull().default("SIMULATED"), // PAPER defaults to SIMULATED; legacy exchange statuses are not verification
   legsJson: text("legs_json").notNull().default("[]"),
   exchangeOrderIdsJson: text("exchange_order_ids_json").notNull().default("[]"),
   telegramSent: boolean("telegram_sent").notNull().default(true),
@@ -126,7 +126,7 @@ export const rebalanceTransfers = pgTable("rebalance_transfers", {
   networkFeeAsset: doublePrecision("network_fee_asset").notNull().default(0),
   networkFeeIrt: doublePrecision("network_fee_irt").notNull().default(0),
   estimatedMinutes: integer("estimated_minutes").notNull().default(2),
-  status: text("status").notNull().default("COMPLETED"), // "COMPLETED" | "IN_TRANSIT"
+  status: text("status").notNull().default("SIMULATED"), // "SIMULATED" | "SIMULATED_PENDING"; no network transfer
   txRef: text("tx_ref").notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });

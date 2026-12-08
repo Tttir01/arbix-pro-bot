@@ -243,21 +243,25 @@ export async function loadArbixWorkspace(
   );
 
   const totalExecutions = executions.length;
-  const filledExecutions = executions.filter(
-    (e) => e.status === "FILLED"
-  ).length;
-  const wins = executions.filter((e) => e.netProfitIrt > 0).length;
-  const winRatePct = totalExecutions > 0 ? (wins / totalExecutions) * 100 : 100;
-
-  const cumulativeNetProfitIrt = executions.reduce(
-    (acc, e) => acc + e.netProfitIrt,
-    0
-  );
+  // Historical LIVE/FILLED rows are not exchange-verified without an explicit
+  // reconciliation marker. No current route can create LIVE_VERIFIED records.
   const liveRows = executions.filter(
-    (e) => e.mode === "LIVE" && e.status === "FILLED"
+    (e) => e.mode === "LIVE" && e.status === "LIVE_VERIFIED"
   );
   const paperRows = executions.filter(
-    (e) => e.mode !== "LIVE" && e.status === "FILLED"
+    (e) =>
+      e.mode !== "LIVE" &&
+      (e.status === "FILLED" || e.status === "SIMULATED")
+  );
+  const performanceRows = [...liveRows, ...paperRows];
+  const filledExecutions = performanceRows.length;
+  const wins = performanceRows.filter((e) => e.netProfitIrt > 0).length;
+  const winRatePct =
+    filledExecutions > 0 ? (wins / filledExecutions) * 100 : 100;
+
+  const cumulativeNetProfitIrt = performanceRows.reduce(
+    (acc, e) => acc + e.netProfitIrt,
+    0
   );
   const liveVerifiedProfitIrt = liveRows.reduce(
     (acc, e) => acc + e.netProfitIrt,
@@ -268,23 +272,23 @@ export async function loadArbixWorkspace(
   const paperCount = paperRows.length;
 
   const dayCutoff = Date.now() - 24 * 3600 * 1000;
-  const todayNetProfitIrt = executions
+  const todayNetProfitIrt = performanceRows
     .filter((e) => new Date(e.executedAt).getTime() >= dayCutoff)
     .reduce((acc, e) => acc + e.netProfitIrt, 0);
 
-  const cumulativeFeesIrt = executions.reduce(
+  const cumulativeFeesIrt = performanceRows.reduce(
     (acc, e) => acc + e.totalFeeIrt,
     0
   );
-  const cumulativeSlippageIrt = executions.reduce(
+  const cumulativeSlippageIrt = performanceRows.reduce(
     (acc, e) => acc + e.slippageIrt,
     0
   );
   const avgExecutionMs =
-    totalExecutions > 0
+    performanceRows.length > 0
       ? Math.round(
-          executions.reduce((acc, e) => acc + e.executionMs, 0) /
-            totalExecutions
+          performanceRows.reduce((acc, e) => acc + e.executionMs, 0) /
+            performanceRows.length
         )
       : 295;
 
@@ -298,7 +302,9 @@ export async function loadArbixWorkspace(
   ];
 
   const strategyBreakdown: StrategyPerformanceItem[] = strategyDefs.map((d) => {
-    const matching = executions.filter((e) => e.strategyType === d.strategyType);
+    const matching = performanceRows.filter(
+      (e) => e.strategyType === d.strategyType
+    );
     const count = matching.length;
     const netProfitIrt = matching.reduce((s, e) => s + e.netProfitIrt, 0);
     const avgMs =

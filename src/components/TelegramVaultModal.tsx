@@ -352,7 +352,7 @@ export function TelegramVaultModal({
               className="accent-emerald-500"
             />
             <span>
-              ارسال خودکار گزارش‌های اجرای آربیتراژ (`FILLED`) فقط به این Chat ID مجاز
+              ارسال خودکار گزارش‌های شبیه‌سازی PAPER فقط به این Chat ID مجاز
             </span>
           </label>
 

@@ -20,7 +20,6 @@ import {
   formatSignedInt,
   formatSignedPct,
   MIN_EXCHANGE_CAPITAL_IRT,
-  MIN_TRIANGULAR_USDT_LEG_IRT,
 } from "@/lib/format";
 
 interface ExecutionPreviewModalProps {
@@ -79,7 +78,7 @@ export function ExecutionPreviewModal({
       totalFeeIrt,
       slippageIrt,
       executionMs: opportunity.estimatedExecutionMs * sliceCount,
-      status: "FILLED",
+      status: tradingMode === "LIVE" ? "LIVE_EXECUTION_LOCKED" : "SIMULATED",
     });
 
     return {
@@ -98,6 +97,10 @@ export function ExecutionPreviewModal({
 
   async function handleConfirmExecute() {
     if (!opportunity || !calc) return;
+    if (tradingMode === "LIVE") {
+      setErrorMsg("LIVE قفل است؛ از این پنجره هیچ سفارش واقعی ثبت نمی‌شود.");
+      return;
+    }
     setSubmitting(true);
     setSliceProgress(0);
     setErrorMsg(null);
@@ -129,7 +132,7 @@ export function ExecutionPreviewModal({
             slippageIrt: perSlip,
             netProfitIrt: perNet,
             estimatedExecutionMs: opportunity.estimatedExecutionMs,
-            status: "FILLED",
+            status: "SIMULATED",
             legs: opportunity.legs,
           }),
         });
@@ -161,16 +164,16 @@ export function ExecutionPreviewModal({
             <span
               className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
                 tradingMode === "LIVE"
-                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                  ? "bg-rose-500/20 text-rose-300 border border-rose-500/40"
                   : "bg-amber-500/20 text-amber-300 border border-amber-500/40"
               }`}
             >
               {tradingMode === "LIVE"
-                ? "🟢 معامله واقعی (LIVE)"
-                : "🟡 معامله کاغذی (PAPER)"}
+                ? "⛔ LIVE غیرفعال"
+                : "🟡 شبیه‌سازی PAPER"}
             </span>
             <h2 className="text-base font-extrabold text-white">
-              اجرای {opportunity.strategyLabel} —{" "}
+              پیش‌نمایش {opportunity.strategyLabel} —{" "}
               <span className="font-num text-sky-400" dir="ltr">
                 {opportunity.coin}
               </span>
@@ -187,9 +190,20 @@ export function ExecutionPreviewModal({
         </div>
 
         <div className="space-y-5 p-6">
+          {tradingMode === "LIVE" ? (
+            <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-xs leading-6 text-rose-100">
+              <strong>⛔ ارسال سفارش LIVE در این نسخه قفل است.</strong>
+              <p>این پنجره فقط می‌تواند PAPER را شبیه‌سازی کند. درخواست LIVE از رابط و سرور رد می‌شود.</p>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs leading-6 text-amber-100">
+              <strong>شبیه‌سازی PAPER — سفارش صرافی ثبت نمی‌شود.</strong>
+              <p>سود، کارمزد، اسلیپیج و نتیجهٔ این پنجره تخمینی و شبیه‌سازی‌شده‌اند.</p>
+            </div>
+          )}
           {/* Path Banner */}
           <div className="rounded-xl border border-slate-800 bg-[#070B14] p-4 text-center">
-            <div className="text-xs text-slate-400">مسیر دقیق اجرای سفارش</div>
+            <div className="text-xs text-slate-400">مسیر محاسباتی فرصت (بدون ثبت سفارش)</div>
             <div
               className="font-num mt-1.5 text-base font-extrabold text-emerald-300"
               dir="ltr"
@@ -199,7 +213,7 @@ export function ExecutionPreviewModal({
             <div className="mt-1.5 flex items-center justify-center gap-3 text-xs text-slate-400">
               <span className="inline-flex items-center gap-1">
                 <Clock className="h-3.5 w-3.5 text-sky-400" />
-                تخمین زمان اجرا:{" "}
+                زمان فرضی شبیه‌سازی:{" "}
                 <strong className="font-num text-slate-200">
                   {opportunity.estimatedExecutionMs}ms
                 </strong>
@@ -213,7 +227,7 @@ export function ExecutionPreviewModal({
           <div className="rounded-xl border border-slate-800 bg-[#0F172A]/60 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="block text-xs font-semibold text-slate-300">
-                سرمایه درگیر (تومان) — کمترین سرمایه مجاز:{" "}
+                سرمایهٔ فرضی شبیه‌سازی (تومان) — حداقل مقدار:{" "}
                 <span className="font-num text-emerald-300">
                   {formatInt(MIN_EXCHANGE_CAPITAL_IRT)} تومان
                 </span>
@@ -254,7 +268,7 @@ export function ExecutionPreviewModal({
             {/* Smart TWAP Order Slicer */}
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 text-xs">
               <span className="text-slate-300">
-                برش هوشمند سفارش برای کاهش اسلیپیج (`TWAP Slicing`):
+                تقسیم مقدار فرضی شبیه‌سازی (`TWAP`):
               </span>
               <div className="flex items-center gap-1.5">
                 {([1, 2, 3, 4] as const).map((cnt) => (
@@ -274,13 +288,6 @@ export function ExecutionPreviewModal({
               </div>
             </div>
 
-            {tradingMode === "LIVE" &&
-              opportunity.strategyType !== "twoway" &&
-              calc.sliceCap < MIN_TRIANGULAR_USDT_LEG_IRT && (
-                <div className="mt-2 text-[11px] text-amber-300">
-                  نکته اجرایی LIVE: در استراتژی مثلثی، هر برش پله میانی تتری (`COIN/USDT`) در صرافی‌ها معمولاً حداقل معادل ~۱ تتر ({formatInt(MIN_TRIANGULAR_USDT_LEG_IRT)} تومان) نیاز دارد؛ در آربیتراژ دوطرفه ریالی از ۵۰,۰۰۰ تومان قابل اجراست.
-                </div>
-              )}
           </div>
 
           {/* Grid: Left = Order Legs, Right = Exact Telegram Output Preview */}
@@ -289,7 +296,7 @@ export function ExecutionPreviewModal({
             <div className="rounded-xl border border-slate-800 bg-[#070B14] p-4">
               <div className="mb-3 flex items-center gap-2 text-xs font-bold text-sky-300">
                 <Layers className="h-4 w-4" />
-                <span>پله‌های سفارش ({opportunity.legs.length} سفارش IOC)</span>
+                <span>پله‌های محاسباتی ({opportunity.legs.length})</span>
               </div>
               <div className="space-y-2.5">
                 {opportunity.legs.map((leg) => (
@@ -377,7 +384,7 @@ export function ExecutionPreviewModal({
               </div>
 
               <div className="mt-3 text-[11px] text-slate-400">
-                بلافاصله پس از ثبت سفارش (`FILLED`)، این گزارش در دیتابیس ذخیره و به ربات تلگرام ارسال می‌شود.
+                پس از ثبت نتیجهٔ شبیه‌سازی PAPER، گزارش ذخیره می‌شود؛ در صورت فعال بودن تنظیم تلگرام، پیام اطلاع‌رسانی نیز ارسال می‌شود. هیچ سفارشی به صرافی نمی‌رود.
               </div>
             </div>
           </div>
@@ -479,23 +486,25 @@ export function ExecutionPreviewModal({
             </button>
             <button
               type="button"
-              disabled={submitting}
+              disabled={submitting || tradingMode === "LIVE"}
               onClick={handleConfirmExecute}
-              className="flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-xs font-extrabold text-slate-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 disabled:opacity-50"
+              className="flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-xs font-extrabold text-slate-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {submitting ? (
                 <span>
                   {sliceCount > 1
-                    ? `در حال اجرای برش ${sliceProgress} از ${sliceCount}...`
-                    : "در حال اجرای سفارش..."}
+                    ? `در حال شبیه‌سازی بخش ${sliceProgress} از ${sliceCount}...`
+                    : "در حال ثبت شبیه‌سازی..."}
                 </span>
               ) : (
                 <>
                   <Zap className="h-4 w-4" />
                   <span>
-                    {sliceCount > 1
-                      ? `اجرای هوشمند در ${sliceCount} برش + ارسال تلگرام`
-                      : "اجرای آنی آربیتراژ و ارسال گزارش تلگرام"}
+                    {tradingMode === "LIVE"
+                      ? "LIVE قفل است؛ ارسال سفارش غیرفعال"
+                      : sliceCount > 1
+                        ? `ثبت شبیه‌سازی PAPER در ${sliceCount} بخش + گزارش تلگرام`
+                        : "ثبت شبیه‌سازی PAPER + گزارش تلگرام"}
                   </span>
                   <CheckCircle2 className="h-4 w-4" />
                 </>

@@ -65,37 +65,6 @@ export function WalletsAndConfigPanel({
   const [wallexApiKey, setWallexApiKey] = useState("");
   const [nobitexApiToken, setNobitexApiToken] = useState("");
   const [savingCfg, setSavingCfg] = useState(false);
-  const [testingExchanges, setTestingExchanges] = useState(false);
-  const [exchangeTestMsg, setExchangeTestMsg] = useState<{
-    wallex?: string;
-    nobitex?: string;
-  } | null>(null);
-
-  async function handleTestExchangeApis() {
-    setTestingExchanges(true);
-    setExchangeTestMsg(null);
-    try {
-      const res = await fetch("/api/exchange-test", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          exchange: "both",
-          wallexApiKey: wallexApiKey.trim(),
-          nobitexApiToken: nobitexApiToken.trim(),
-        }),
-      });
-      const json = await res.json();
-      if (res.ok && json.ok) {
-        setExchangeTestMsg({
-          wallex: json.results?.wallex?.message,
-          nobitex: json.results?.nobitex?.message,
-        });
-        await onRefresh();
-      }
-    } finally {
-      setTestingExchanges(false);
-    }
-  }
 
   // Wallet actions
   const [walletBusy, setWalletBusy] = useState(false);
@@ -264,10 +233,10 @@ export function WalletsAndConfigPanel({
             </div>
             <div>
               <h3 className="text-base font-bold text-white">
-                موجودی کیف‌پول‌های والکس و نوبیتکس
+                موجودی‌های ثبت‌شده و read-only صرافی‌ها
               </h3>
-              <p className="text-xs text-slate-400">
-                مدیریت نقدینگی تومانی و رمزارزی برای اجرای آنی آربیتراژ دوطرفه و مثلثی
+              <p className="text-xs leading-5 text-amber-200/80">
+                موجودی‌ها ممکن است دستی یا قدیمی باشند و با صرافی تطبیق نشده‌اند؛ دادهٔ زنده یا تأییدشده نیستند. عملیات این صفحه فقط دفتر محلی PAPER را تغییر می‌دهد.
               </p>
             </div>
           </div>
@@ -280,7 +249,7 @@ export function WalletsAndConfigPanel({
               className="flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-bold text-sky-300 transition hover:bg-sky-500/20 disabled:opacity-50"
             >
               <Scale className="h-3.5 w-3.5" />
-              <span>توازن ۵۰/۵۰ والکس و نوبیتکس</span>
+              <span>توازن محلی ۵۰/۵۰ (PAPER)</span>
             </button>
             <button
               type="button"
@@ -297,13 +266,13 @@ export function WalletsAndConfigPanel({
         {/* Valuation Summary Cards */}
         <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="rounded-xl border border-slate-800 bg-[#070B14] p-3.5">
-            <div className="text-xs text-slate-400">ارزش کل پرتفوی والکس (Wallex)</div>
+            <div className="text-xs text-slate-400">برآورد دفتر محلی والکس (غیرتطبیق‌شده)</div>
             <div className="font-num mt-1 text-lg font-extrabold text-sky-300" dir="ltr">
               {formatInt(wallexTotalValueIrt)} IRT
             </div>
           </div>
           <div className="rounded-xl border border-slate-800 bg-[#070B14] p-3.5">
-            <div className="text-xs text-slate-400">ارزش کل پرتفوی نوبیتکس (Nobitex)</div>
+            <div className="text-xs text-slate-400">برآورد دفتر محلی نوبیتکس (غیرتطبیق‌شده)</div>
             <div className="font-num mt-1 text-lg font-extrabold text-purple-300" dir="ltr">
               {formatInt(nobitexTotalValueIrt)} IRT
             </div>
@@ -543,7 +512,7 @@ export function WalletsAndConfigPanel({
                 onChange={(e) => setTelegramAutoSend(e.target.checked)}
                 className="accent-sky-500"
               />
-              <span>ارسال خودکار گزارش بلافاصله پس از هر اجرای `FILLED`</span>
+              <span>ارسال خودکار گزارش پس از هر شبیه‌سازی PAPER</span>
             </label>
 
             {tgVerifyStatus && (
@@ -700,12 +669,13 @@ export function WalletsAndConfigPanel({
             </div>
           </div>
 
-          {/* Exchange API Keys for LIVE mode */}
+          {/* Exchange API Keys are not used while LIVE execution is locked. */}
           <div className="mt-4 space-y-3 border-t border-slate-800 pt-4 text-xs">
-            <div className="flex items-center gap-1.5 font-bold text-slate-200">
+            <div className="flex items-center gap-1.5 font-bold text-amber-200">
               <KeyRound className="h-3.5 w-3.5 text-amber-400" />
-              <span>کلیدهای API جهت حالت واقعی (LIVE)</span>
+              <span>⛔ ورود و آزمون کلید API غیرفعال است</span>
             </div>
+            <p className="leading-5 text-amber-100/80">ارسال سفارش LIVE، آزمون اتصال احرازشده و ورود کلید جدید از این صفحه قفل است. افزونهٔ موجودی جداگانه فقط read-only است. اگر قبلاً کلید معامله/برداشت ذخیره کرده‌اید، از پنل صرافی آن را لغو کنید.</p>
 
             <div>
               <label className="text-slate-400">
@@ -719,6 +689,7 @@ export function WalletsAndConfigPanel({
               <input
                 type="password"
                 dir="ltr"
+                disabled
                 value={wallexApiKey}
                 onChange={(e) => setWallexApiKey(e.target.value)}
                 placeholder={
@@ -742,6 +713,7 @@ export function WalletsAndConfigPanel({
               <input
                 type="password"
                 dir="ltr"
+                disabled
                 value={nobitexApiToken}
                 onChange={(e) => setNobitexApiToken(e.target.value)}
                 placeholder={
@@ -753,32 +725,14 @@ export function WalletsAndConfigPanel({
               />
             </div>
 
-            {exchangeTestMsg && (
-              <div className="space-y-1.5 rounded-xl border border-slate-700/80 bg-[#070B14] p-3 text-[11px] text-slate-300">
-                {exchangeTestMsg.wallex && (
-                  <div>
-                    <strong className="text-sky-300">والکس:</strong>{" "}
-                    {exchangeTestMsg.wallex}
-                  </div>
-                )}
-                {exchangeTestMsg.nobitex && (
-                  <div>
-                    <strong className="text-purple-300">نوبیتکس:</strong>{" "}
-                    {exchangeTestMsg.nobitex}
-                  </div>
-                )}
-              </div>
-            )}
 
             <button
               type="button"
-              disabled={testingExchanges}
-              onClick={handleTestExchangeApis}
-              className="w-full rounded-xl border border-amber-500/40 bg-amber-500/10 py-2 font-bold text-amber-300 transition hover:bg-amber-500/20 disabled:opacity-50"
+              disabled
+              aria-label="Exchange API testing is disabled"
+              className="w-full cursor-not-allowed rounded-xl border border-slate-700 bg-slate-800/50 py-2 font-bold text-slate-500"
             >
-              {testingExchanges
-                ? "در حال بررسی اتصال والکس و نوبیتکس..."
-                : "تست اتصال زنده و همگام‌سازی کیف‌پول والکس و نوبیتکس"}
+              تست اتصال زنده و همگام‌سازی کیف‌پول غیرفعال است
             </button>
           </div>
 

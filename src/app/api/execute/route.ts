@@ -25,16 +25,15 @@ export async function POST(request: NextRequest) {
     const [cfg] = await db.select().from(arbixConfig).limit(1);
     const mode = cfg?.tradingMode === "LIVE" ? "LIVE" : "PAPER";
 
-    // Fail closed: this public API route has no authenticated owner session.
-    // Never allow it to submit real exchange orders until request authentication,
-    // order idempotency, and fill/recovery controls are implemented and verified.
+    // Owner authentication is enforced by src/proxy.ts. Keep this route fail-closed
+    // for LIVE until idempotency, order lifecycle, and recovery controls are verified.
     if (mode === "LIVE") {
       return NextResponse.json(
         {
           ok: false,
           code: "LIVE_EXECUTION_LOCKED",
           error:
-            "معامله واقعی از این مسیر قفل است؛ مسیر فعلی احراز هویت مالک و بازیابی امن سفارش ناقص را تضمین نمی‌کند. حالت PAPER را انتخاب کنید.",
+            "اجرای LIVE تا تکمیل و تأیید مستقل کنترل‌های idempotency، چرخه سفارش و recovery قفل است. حالت PAPER را انتخاب کنید.",
         },
         { status: 403, headers: { "Cache-Control": "no-store" } }
       );
@@ -105,22 +104,14 @@ export async function POST(request: NextRequest) {
     );
 
     const legs: LiveLegInput[] = Array.isArray(body.legs) ? body.legs : [];
-    const status = String(body.status || "FILLED");
+    // This route is paper-only: never trust a client-supplied exchange fill status.
+    const status = "SIMULATED";
 
-    let executionMs: number;
-    let exchangeOrderIds: string[] = [];
-
-    // LIVE mode exits above until authenticated, recoverable order execution is implemented.
-    // Keep this route's successful path explicitly paper-only.
+    // This is a modeled duration only; simulated records have no exchange order IDs.
     const baseMs = Number(body.estimatedExecutionMs) || 305;
     const jitter = Math.floor(Math.random() * 25) - 12;
-    executionMs = Math.max(145, Math.round(baseMs + jitter));
-    exchangeOrderIds = legs.map(
-      (l) =>
-        `PAPER-${l.exchange.toUpperCase()}-${Math.floor(
-          10000 + Math.random() * 90000
-        )}`
-    );
+    const executionMs = Math.max(145, Math.round(baseMs + jitter));
+    const exchangeOrderIds: string[] = [];
 
     // Update Exchange Balances in PostgreSQL
     if (strategyType === "twoway") {

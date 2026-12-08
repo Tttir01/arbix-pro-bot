@@ -19,6 +19,12 @@ export async function POST(request: NextRequest) {
 
     const [cfg] = await db.select().from(arbixConfig).limit(1);
     const mode = cfg?.tradingMode === "LIVE" ? "LIVE" : "PAPER";
+    if (mode === "LIVE") {
+      return NextResponse.json(
+        { ok: false, code: "LIVE_EXECUTION_LOCKED", error: "توازن دارایی در این نسخه فقط شبیه‌سازی PAPER است؛ هیچ انتقال واقعی انجام نشد." },
+        { status: 403, headers: { "Cache-Control": "no-store" } },
+      );
+    }
 
     const fromExchange =
       body.fromExchange === "nobitex" ? "nobitex" : "wallex";
@@ -61,12 +67,12 @@ export async function POST(request: NextRequest) {
     }
 
     const netReceived = Math.max(0, amount - networkFeeAsset);
-    const txRef = `ARB-${network.split(/\s+/)[0].toUpperCase()}-${Math.floor(
+    const txRef = `PAPER-SIM-${network.split(/\s+/)[0].toUpperCase()}-${Math.floor(
       100000 + Math.random() * 900000
     )}`;
-    const status = instantSettle ? "COMPLETED" : "IN_TRANSIT";
+    const status = instantSettle ? "SIMULATED" : "SIMULATED_PENDING";
 
-    // Deduct from source exchange
+    // Update only the local PAPER ledger. No blockchain or exchange transfer is sent.
     await db
       .update(exchangeBalances)
       .set({
@@ -75,7 +81,7 @@ export async function POST(request: NextRequest) {
       })
       .where(eq(exchangeBalances.id, sourceBal.id));
 
-    // Credit destination exchange immediately if instantSettle, otherwise lock until confirmed
+    // In PAPER, model either immediate credit or a pending local ledger entry.
     if (instantSettle) {
       await db
         .update(exchangeBalances)
@@ -161,14 +167,30 @@ export async function PATCH(request: NextRequest) {
     await ensureArbixSeeded();
     const body = await request.json();
     const id = Number(body.id);
+    const [cfg] = await db.select().from(arbixConfig).limit(1);
+    if (cfg?.tradingMode === "LIVE") {
+      return NextResponse.json(
+        { ok: false, code: "LIVE_EXECUTION_LOCKED", error: "تکمیل انتقال در حالت LIVE از این نسخه ممکن نیست." },
+        { status: 403, headers: { "Cache-Control": "no-store" } },
+      );
+    }
 
     const [tr] = await db
       .select()
       .from(rebalanceTransfers)
       .where(eq(rebalanceTransfers.id, id));
 
-    if (!tr || tr.status === "COMPLETED") {
-      return NextResponse.json({ ok: true });
+    if (!tr) {
+      return NextResponse.json({ ok: false, error: "رکورد شبیه‌سازی پیدا نشد." }, { status: 404 });
+    }
+    if (tr.mode !== "PAPER") {
+      return NextResponse.json(
+        { ok: false, code: "LIVE_EXECUTION_LOCKED", error: "رکوردهای قدیمی با حالت LIVE قابل تکمیل نیستند." },
+        { status: 403, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    if (tr.status !== "SIMULATED_PENDING" && tr.status !== "IN_TRANSIT") {
+      return NextResponse.json({ ok: true, transfer: tr });
     }
 
     const netReceived = Math.max(0, tr.amount - tr.networkFeeAsset);
@@ -189,7 +211,7 @@ export async function PATCH(request: NextRequest) {
 
     const [updated] = await db
       .update(rebalanceTransfers)
-      .set({ status: "COMPLETED" })
+      .set({ status: "SIMULATED" })
       .where(eq(rebalanceTransfers.id, id))
       .returning();
 

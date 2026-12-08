@@ -1,0 +1,71 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { PGlite } from "@electric-sql/pglite";
+import { initializeAppSchema } from "./schema-initializer.ts";
+
+test("full schema initialization is idempotent and keeps LIVE fail-closed", async () => {
+  const database = new PGlite();
+  const client = { query: (sql) => database.exec(sql) };
+
+  try {
+    await initializeAppSchema(client);
+    await initializeAppSchema(client);
+
+    const tables = await database.query(`
+      SELECT COUNT(*)::int AS count
+      FROM information_schema.tables
+      WHERE table_schema = 'public'
+        AND table_name IN (
+          'arbix_config', 'exchange_balances', 'arbix_executions',
+          'telegram_messages', 'rebalance_transfers', 'arbix_coin_rules',
+          'live_order_queue'
+        )
+    `);
+    assert.equal(tables.rows[0].count, 7);
+
+    await database.exec(`
+      INSERT INTO arbix_config (trading_mode, auto_execute_enabled)
+        VALUES ('LIVE', TRUE), ('PAPER', TRUE);
+      INSERT INTO arbix_executions (
+        strategy_type, strategy_label, path, coin, capital_irt,
+        gross_profit_irt, total_fee_irt, slippage_irt, net_profit_irt,
+        net_profit_pct
+      ) VALUES ('test', 'default status', 'A -> B', 'BTC', 100000, 0, 0, 0, 0, 0);
+      INSERT INTO arbix_executions (
+        strategy_type, strategy_label, path, coin, capital_irt,
+        gross_profit_irt, total_fee_irt, slippage_irt, net_profit_irt,
+        net_profit_pct, status
+      ) VALUES ('test', 'legacy status', 'A -> B', 'BTC', 100000, 0, 0, 0, 0, 0, 'FILLED');
+      INSERT INTO rebalance_transfers (
+        from_exchange, to_exchange, asset, network, amount, tx_ref
+      ) VALUES ('wallex', 'nobitex', 'USDT', 'TRC20', 1, 'PAPER-SIM-test');
+    `);
+
+    // Running the same initializer against an existing schema must normalize
+    // stale LIVE config while preserving historical execution rows.
+    await initializeAppSchema(client);
+
+    const configs = await database.query(
+      "SELECT trading_mode, auto_execute_enabled FROM arbix_config ORDER BY id"
+    );
+    assert.deepEqual(configs.rows, [
+      { trading_mode: "PAPER", auto_execute_enabled: false },
+      { trading_mode: "PAPER", auto_execute_enabled: true },
+    ]);
+
+    const executionRows = await database.query(
+      "SELECT status FROM arbix_executions ORDER BY id"
+    );
+    assert.deepEqual(executionRows.rows, [
+      { status: "SIMULATED" },
+      { status: "FILLED" },
+    ]);
+
+    const transferRows = await database.query(
+      "SELECT status FROM rebalance_transfers"
+    );
+    assert.deepEqual(transferRows.rows, [{ status: "SIMULATED" }]);
+  } finally {
+    await database.close();
+  }
+});

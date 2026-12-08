@@ -5,6 +5,7 @@ import { arbixConfig } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { ensureArbixSeeded } from "@/lib/seed";
 import { processArbixBotCommand } from "@/lib/telegram-commands";
+import { getTelegramBridgeCommandBlockReason } from "@/lib/telegram-bridge-safety";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -112,12 +113,11 @@ export async function POST(request: NextRequest) {
       const command = String(update?.command ?? "").trim();
       if (!Number.isSafeInteger(updateId) || updateId < 0 || !command || command.length > 4000) continue;
 
-      const normalizedCommand = command.toLowerCase().split(/\s+/)[0].split("@")[0];
-      if (["/exec", "/exec_confirm", "/live_confirm"].includes(normalizedCommand)) {
+      if (getTelegramBridgeCommandBlockReason(command)) {
         replies.push({
           updateId,
           ...(typeof update?.callbackQueryId === "string" ? { callbackQueryId: update.callbackQueryId } : {}),
-          replyText: "⛔️ اجرای سفارش و تغییر به LIVE از مسیر آزمایشی تلگرام مسدود است. حالت PAPER حفظ می‌شود.",
+          replyText: "⛔️ تغییر به LIVE از مسیر تلگرام مسدود است. حالت PAPER حفظ می‌شود.",
         });
         continue;
       }
