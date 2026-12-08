@@ -33,10 +33,18 @@ fi
 
 # ۳. ساخت فایل .env در صورت عدم وجود
 if [ ! -f .env ]; then
-  RAND_SECRET=$(head -c 24 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 32)
+  RAND_SECRET=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+  RAND_SESSION_SECRET=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+  RAND_OWNER_PASSWORD=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
   cp .env.iran.example .env
-  sed -i "s/change-this-to-a-strong-random-secret-key-2026/${RAND_SECRET}/g" .env
-  echo "🔐 فایل .env با کلید رمزنگاری اختصاصی گاوصندوق ساخته شد."
+  sed -i \
+    -e "s/change-this-to-a-strong-random-secret-key-2026/${RAND_SECRET}/g" \
+    -e "s/change-this-to-a-long-unique-owner-password/${RAND_OWNER_PASSWORD}/g" \
+    -e "s/change-this-to-a-random-session-signing-secret-minimum-32-chars/${RAND_SESSION_SECRET}/g" \
+    .env
+  chmod 600 .env
+  echo "🔐 فایل .env با کلیدهای رمزنگاری و ورود اختصاصی ساخته شد."
+  echo "🔑 رمز ورود اولیه مالک را همین حالا ذخیره کنید: ${RAND_OWNER_PASSWORD}"
 fi
 
 # ۴. بیلد و اجرای کامل PostgreSQL + Arbix Pro

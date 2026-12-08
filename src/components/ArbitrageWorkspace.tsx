@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { useRouter } from "next/navigation";
 import {
   GitMerge,
   ArrowLeftRight,
@@ -26,6 +27,7 @@ import {
   Radio,
   BookOpen,
   Smartphone,
+  LogOut,
 } from "lucide-react";
 import { ArbixWorkspacePayload } from "@/lib/workspace-data";
 import { ArbixOpportunity } from "@/lib/arbitrage-engine";
@@ -67,6 +69,7 @@ type MainTab =
   | "guide";
 
 export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
+  const router = useRouter();
   const [data, setData] = useState<ArbixWorkspacePayload>(initialData);
   const [activeTab, setActiveTab] = useState<MainTab>("mobile_setup");
 
@@ -559,6 +562,22 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
                 }`}
               />
               <span>به‌روزرسانی</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await fetch("/api/auth/logout", { method: "POST", cache: "no-store" });
+                } finally {
+                  router.push("/login");
+                }
+              }}
+              className="flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#0C1322] px-3.5 py-2 text-xs font-bold text-slate-300 transition hover:border-rose-500/50 hover:text-rose-300"
+              title="خروج امن از حساب مالک"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>خروج</span>
             </button>
           </div>
         </div>
