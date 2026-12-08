@@ -48,7 +48,7 @@ export async function POST(request: NextRequest) {
 
       return NextResponse.json({
         ok: true,
-        message: "توازن ۵۰/۵۰ موجودی بین والکس و نوبیتکس با موفقیت انجام شد.",
+        message: "موجودی‌ها فقط در دفتر محلی PAPER به نسبت ۵۰/۵۰ بازچینی شدند؛ هیچ انتقال یا تغییری در حساب صرافی انجام نشد.",
       });
     }
 

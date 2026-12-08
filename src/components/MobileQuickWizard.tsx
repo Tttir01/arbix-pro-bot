@@ -6,13 +6,7 @@ import {
   Download,
   Send,
   Zap,
-  CheckCircle2,
   ExternalLink,
-  Copy,
-  Check,
-  Sparkles,
-  Monitor,
-  HelpCircle,
 } from "lucide-react";
 import { SafeArbixConfig } from "@/lib/workspace-data";
 import { ArbixOpportunity } from "@/lib/arbitrage-engine";
@@ -54,20 +48,15 @@ export function MobileQuickWizard({
   } | null>(null);
   const [sendingMenu, setSendingMenu] = useState(false);
   const [runningTestTrade, setRunningTestTrade] = useState(false);
-  const [showLiveHelp, setShowLiveHelp] = useState(false);
-  const [copiedTermux, setCopiedTermux] = useState(false);
-  const [originUrl, setOriginUrl] = useState("");
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     // Read browser-only values after hydration to avoid server/client markup drift.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setOriginUrl(window.location.origin);
-
     const standalone =
       window.matchMedia("(display-mode: standalone)").matches ||
       (window.navigator as Navigator & { standalone?: boolean }).standalone ===
         true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setIsStandalone(standalone);
 
     const handler = (e: Event) => {
@@ -127,33 +116,17 @@ export function MobileQuickWizard({
       if (config.tradingMode !== "PAPER") {
         await onSwitchMode("PAPER");
       }
-      if (bestOpportunity) {
-        await onExecuteSample(bestOpportunity);
-      } else {
-        await fetch("/api/telegram", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "send_sample_ltc" }),
-        });
-        await onRefresh();
-        onShowToast("✅ گزارش تست اجرا شد و به تلگرام شما ارسال گردید!");
+      if (!bestOpportunity) {
+        onShowToast("اکنون فرصتی برای شبیه‌سازی وجود ندارد؛ هیچ اجرا یا گزارش نمونه‌ای ثبت نشد.");
+        return;
       }
+      await onExecuteSample(bestOpportunity);
+      await onRefresh();
     } finally {
       setRunningTestTrade(false);
     }
   }
 
-  const termuxOneLiner = originUrl
-    ? `curl -fsSL ${originUrl}/api/bridge/termux | bash`
-    : "";
-
-  async function handleCopyTermux() {
-    if (!termuxOneLiner) return;
-    await navigator.clipboard.writeText(termuxOneLiner);
-    setCopiedTermux(true);
-    setTimeout(() => setCopiedTermux(false), 2500);
-    onShowToast("دستور خودکار Termux کپی شد.");
-  }
 
   return (
     <section className="space-y-4">
@@ -287,10 +260,10 @@ export function MobileQuickWizard({
                 </span>
               </div>
               <h3 className="mt-2.5 text-sm font-extrabold text-white">
-                تست اولین معامله با یک لمس!
+                شبیه‌سازی PAPER
               </h3>
               <p className="mt-1 text-xs leading-5 text-slate-400">
-                همین الان بدون نیاز به هیچ برنامه‌ای، بهترین سیگنال زنده بازار را در حالت تستی اجرا کنید و گزارش آن را در تلگرام ببینید:
+                در صورت وجود سیگنال، فقط یک شبیه‌سازی PAPER ثبت می‌شود؛ این سفارش صرافی نیست و سود واقعی محسوب نمی‌شود:
               </p>
               {bestOpportunity && (
                 <div className="mt-2 rounded-lg border border-slate-800 bg-[#0C1322] px-3 py-1.5 text-[11px]">
@@ -312,106 +285,17 @@ export function MobileQuickWizard({
               <Zap className="h-4 w-4" />
               <span>
                 {runningTestTrade
-                  ? "در حال اجرا و ارسال به تلگرام..."
-                  : "اجرای فوری اولین معامله + گزارش تلگرام"}
+                  ? "در حال آماده‌سازی شبیه‌سازی..."
+                  : "شروع شبیه‌سازی PAPER"}
               </span>
             </button>
           </div>
         </div>
 
-        {/* Why Real Exchange Mode (LIVE) needs Iran IP — Simple Collapsible Accordion */}
-        <div className="mt-4 rounded-xl border border-slate-800 bg-[#070B14]/90 p-3.5">
-          <button
-            type="button"
-            onClick={() => setShowLiveHelp((v) => !v)}
-            className="flex w-full items-center justify-between text-right text-xs font-bold text-sky-300"
-          >
-            <span className="flex items-center gap-2">
-              <HelpCircle className="h-4 w-4 shrink-0 text-amber-400" />
-              <span>
-                چرا قبلاً در گوشی خطا داد یا کار نکرد؟ (راهنمای ساده اتصال به حساب واقعی والکس/نوبیتکس)
-              </span>
-            </span>
-            <span>{showLiveHelp ? "بستن ▲" : "مشاهده راهکار ▼"}</span>
-          </button>
-
-          {showLiveHelp && (
-            <div className="mt-3 space-y-3 border-t border-slate-800 pt-3 text-xs leading-6 text-slate-300">
-              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-amber-100">
-                <strong>علت اصلی مشکل روی گوشی چه بود؟</strong>
-                <ul className="mt-1 list-disc pr-4 space-y-1">
-                  <li>
-                    قبلاً حالت ربات روی <strong>«واقعی (LIVE)»</strong> مانده بود؛ سایت والکس و نوبیتکس اتصال مستقیم از سرور خارجی را مسدود می‌کنند، بنابراین وقتی روی گوشی دکمه اجرا را می‌زدید با خطای فایروال متوقف می‌شد! اکنون حالت پیش‌فرض روی{" "}
-                    <strong>«کاغذی (PAPER)»</strong> قرار گرفت تا بدون هیچ خطایی روی گوشی کار کند.
-                  </li>
-                  <li>
-                    همچنین اگر برنامه <strong>Termux</strong> را از «گوگل‌پلی» دانلود کرده باشید، نسخه گوگل‌پلی قدیمی و خراب است و دستورها در آن خطا می‌دهند!
-                  </li>
-                </ul>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                {/* Easy Method A: PC Bridge + Phone Control */}
-                <div className="rounded-xl border border-emerald-500/30 bg-[#0C1322] p-3.5">
-                  <div className="flex items-center gap-2 font-extrabold text-emerald-300">
-                    <Monitor className="h-4 w-4" />
-                    <span>روش ۱ (راحت‌ترین راه بدون درگیری با گوشی):</span>
-                  </div>
-                  <p className="mt-1.5 text-slate-300">
-                    اگر در خانه کامپیوتر یا لپ‌تاپ ویندوزی دارید، فایل زیر را روی ویندوز دانلود و فقط <strong>دابل‌کلیک</strong> کنید (بدون تایپ هیچ دستوری!). بعد با خیال راحت روی مبل بنشینید و با <strong>گوشی اندروید خود در تلگرام یا مرورگر</strong> معاملات واقعی انجام دهید:
-                  </p>
-                  <a
-                    href="/api/bridge/windows-bat"
-                    download="Arbix-Start-Iran-Bridge.bat"
-                    className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 font-extrabold text-slate-950"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    <span>دانلود فایل دابل‌کلیکی ویندوز (.bat)</span>
-                  </a>
-                </div>
-
-                {/* Easy Method B: Proper Termux APK on Android */}
-                <div className="rounded-xl border border-sky-500/30 bg-[#0C1322] p-3.5">
-                  <div className="flex items-center gap-2 font-extrabold text-sky-300">
-                    <Sparkles className="h-4 w-4" />
-                    <span>روش ۲ (فقط با خودِ گوشی اندروید بدون کامپیوتر):</span>
-                  </div>
-                  <p className="mt-1.5 text-slate-300">
-                    ۱) نسخه سالم <strong>Termux</strong> را از گیت‌هاب رسمی (نه گوگل‌پلی) نصب کنید:{" "}
-                    <a
-                      href="https://github.com/termux/termux-app/releases/latest"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="underline text-sky-300 font-bold"
-                    >
-                      لینک مستقیم گیت‌هاب Termux
-                    </a>
-                    <br />
-                    ۲) فیلترشکن گوشی را خاموش کنید و دستور اصلاح‌شده زیر را در Termux پیست کنید:
-                  </p>
-                  <button
-                    type="button"
-                    onClick={handleCopyTermux}
-                    className="mt-2.5 flex w-full items-center justify-between rounded-xl border border-slate-700 bg-[#070B14] px-3 py-2 font-num text-[11px] text-emerald-300"
-                    dir="ltr"
-                  >
-                    <span className="truncate">{termuxOneLiner}</span>
-                    <span className="ml-2 shrink-0 rounded bg-slate-800 px-2 py-0.5 font-sans text-white">
-                      {copiedTermux ? (
-                        <span className="inline-flex items-center gap-1 text-emerald-300">
-                          <Check className="h-3 w-3" /> کپی شد
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1">
-                          <Copy className="h-3 w-3" /> کپی
-                        </span>
-                      )}
-                    </span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
+        <div className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs leading-6 text-amber-100">
+          <strong>⛔️ اجرای LIVE غیرفعال است.</strong>
+          <p className="mt-1">این نسخه فقط برای مشاهده و شبیه‌سازی PAPER است؛ هیچ پل یا دستور Termux/Windows سفارشی در این صفحه سفارش واقعی ارسال نمی‌کند. نصب‌کننده‌های قدیمی پل غیرفعال‌اند.</p>
+          <p className="mt-1">کلید صرافی با مجوز معامله یا برداشت وارد نکنید. جزئیات را در راهنمای آمادگی LIVE بررسی کنید.</p>
         </div>
       </div>
 

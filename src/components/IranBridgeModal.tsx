@@ -62,10 +62,6 @@ export function IranBridgeModal({
     ? `curl -fsSL ${originUrl}/api/deploy/install | sudo bash`
     : "curl -fsSL https://YOUR-PREVIEW-URL/api/deploy/install | sudo bash";
 
-  const termuxInstallCmd = originUrl
-    ? `curl -fsSL ${originUrl}/api/bridge/termux | bash`
-    : "curl -fsSL https://YOUR-PREVIEW-URL/api/bridge/termux | bash";
-
   async function copyText(key: string, value: string) {
     await navigator.clipboard.writeText(value);
     setCopiedKey(key);
@@ -107,10 +103,10 @@ export function IranBridgeModal({
             </div>
             <div>
               <h2 className="text-sm font-extrabold text-white sm:text-base">
-                مرکز استقرار سرور رایگان و اتصال مستقیم ایران
+                راهنمای استقرار و اتصال‌های امن
               </h2>
               <p className="text-[11px] text-slate-400">
-                راه‌اندازی رایگان همیشگی (۰ تومان) + اتصال مستقیم با IP ایران به والکس و نوبیتکس
+                راهنمای استقرار؛ ارسال سفارش LIVE در این نسخه غیرفعال است
               </p>
             </div>
           </div>
@@ -150,7 +146,7 @@ export function IranBridgeModal({
               }`}
             >
               <Smartphone className="h-3.5 w-3.5" />
-              <span>۲. پل رایگان گوشی/PC</span>
+              <span>۲. پل سفارش (غیرفعال)</span>
             </button>
 
             <button
@@ -260,87 +256,13 @@ export function IranBridgeModal({
             </div>
           )}
 
-          {/* TAB 2: FREE ANDROID TERMUX / WINDOWS PC IRAN RELAY */}
+          {/* LIVE order bridge is intentionally unavailable in this release. */}
           {tab === "bridge" && (
-            <div className="space-y-4">
-              <div className="rounded-xl border border-slate-800 bg-[#070B14] p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-extrabold text-emerald-300">
-                    روش ۱) تبدیل گوشی اندروید در ایران به سرور اجرایی ۲۴ ساعته رایگان (Termux)
-                  </span>
-                  <span
-                    className={`rounded px-2 py-0.5 text-[10.5px] font-bold ${
-                      config.iranBridgeOnline
-                        ? "bg-emerald-500/20 text-emerald-300"
-                        : "bg-slate-800 text-slate-400"
-                    }`}
-                  >
-                    {config.iranBridgeOnline ? "🟢 پل ایران متصل است" : "⚪️ در انتظار اتصال"}
-                  </span>
-                </div>
-                <p className="leading-6 text-slate-300">
-                  بدون خرید هیچ سروری! برنامه رایگان <strong>Termux</strong> را روی گوشی اندروید خود نصب کنید (فیلترشکن گوشی خاموش باشد تا IP ایران داشته باشید) و این دستور تک‌خطی را کپی و اجرا کنید تا گوشی شما ۲۴ ساعته سفارش‌های واقعی را در والکس و نوبیتکس ثبت کند:
-                </p>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/40 bg-[#0C1322] p-3">
-                  <div
-                    className="flex items-center gap-2 overflow-x-auto font-num text-xs text-emerald-300"
-                    dir="ltr"
-                  >
-                    <Terminal className="h-4 w-4 shrink-0 text-slate-400" />
-                    <span>{termuxInstallCmd}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => copyText("termux", termuxInstallCmd)}
-                    className="flex shrink-0 items-center gap-1 rounded-lg bg-emerald-500 px-3 py-1.5 text-[11px] font-extrabold text-slate-950 hover:bg-emerald-400"
-                  >
-                    {copiedKey === "termux" ? (
-                      <>
-                        <Check className="h-3.5 w-3.5" />
-                        <span>کپی شد</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3.5 w-3.5" />
-                        <span>کپی دستور Termux</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-slate-800 bg-[#070B14] p-4 space-y-3">
-                <div className="text-sm font-bold text-amber-300">
-                  روش ۲) اجرا روی کامپیوتر ویندوز / مک در ایران (۰ تومان هزینه)
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <a
-                    href="/api/bridge/script"
-                    download="arbix-iran-bridge.mjs"
-                    className="flex items-center gap-2 rounded-xl bg-amber-400 px-4 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-amber-300"
-                  >
-                    <Download className="h-4 w-4" />
-                    <span>دانلود فایل arbix-iran-bridge.mjs</span>
-                  </a>
-
-                  <div
-                    className="flex flex-1 items-center justify-between rounded-xl border border-slate-700 bg-[#0C1322] px-3 py-2 font-num text-sky-300"
-                    dir="ltr"
-                  >
-                    <span>node arbix-iran-bridge.mjs</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        copyText("bridge", "node arbix-iran-bridge.mjs")
-                      }
-                      className="rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-200"
-                    >
-                      {copiedKey === "bridge" ? "کپی شد ✓" : "کپی دستور"}
-                    </button>
-                  </div>
-                </div>
-              </div>
+            <div className="space-y-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs leading-6 text-amber-100">
+              <strong>⛔️ پل ثبت سفارش غیرفعال است.</strong>
+              <p>نصب‌کننده‌های قدیمی Termux، Windows و Node پل را اجرا نمی‌کنند و endpointهای آن‌ها عمداً با وضعیت 410 بسته‌اند. دستورهای قدیمی را اجرا نکنید.</p>
+              <p>این نسخه امکان ارسال سفارش واقعی یا انتقال دارایی ندارد. برای آزمایش، حالت PAPER را نگه دارید؛ کلید صرافی دارای مجوز معامله یا برداشت وارد نکنید.</p>
+              <p>افزونهٔ مرورگر در صورت پیکربندی مقصد، فقط برای همگام‌سازی read-only موجودی است و دفتر سفارش یا سفارش صرافی را مدیریت نمی‌کند.</p>
             </div>
           )}
 

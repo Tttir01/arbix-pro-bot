@@ -151,7 +151,7 @@ export async function POST(request: NextRequest) {
         totalFeeIrt: sampleFee,
         slippageIrt: sampleSlip,
         executionMs: 311,
-        status: "FILLED",
+        status: "SIMULATED",
       });
 
       const res = await dispatchTelegramMessage({

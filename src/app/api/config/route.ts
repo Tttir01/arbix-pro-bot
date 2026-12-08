@@ -6,13 +6,29 @@ import { ensureArbixSeeded } from "@/lib/seed";
 import { dispatchTelegramMessage } from "@/lib/telegram";
 import { MIN_EXCHANGE_CAPITAL_IRT } from "@/lib/format";
 import { encryptSecret, maskChatId } from "@/lib/vault";
+import { getConfigPatchLockReason } from "@/lib/live-safety";
 
 export const dynamic = "force-dynamic";
 
 export async function PATCH(request: NextRequest) {
   try {
-    await ensureArbixSeeded();
     const body = await request.json();
+    const lockReason = getConfigPatchLockReason(body);
+    if (lockReason) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: lockReason,
+          error:
+            lockReason === "LIVE_EXECUTION_LOCKED"
+              ? "حالت LIVE تا تکمیل و تأیید مستقل همهٔ گیت‌های ایمنی قابل فعال‌سازی نیست."
+              : "ورود کلید صرافی تا تکمیل گیت‌های ایمنی LIVE غیرفعال است.",
+        },
+        { status: 403, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
+    await ensureArbixSeeded();
     const [existing] = await db.select().from(arbixConfig).limit(1);
 
     if (!existing) {
@@ -26,8 +42,8 @@ export async function PATCH(request: NextRequest) {
       updatedAt: new Date(),
     };
 
-    if (body.tradingMode === "PAPER" || body.tradingMode === "LIVE") {
-      patch.tradingMode = body.tradingMode;
+    if (body.tradingMode === "PAPER") {
+      patch.tradingMode = "PAPER";
     }
 
     if (

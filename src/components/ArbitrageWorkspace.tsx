@@ -173,22 +173,22 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
             slippageIrt: opp.slippageIrt,
             netProfitIrt: opp.netProfitIrt,
             estimatedExecutionMs: opp.estimatedExecutionMs,
-            status: "FILLED",
+            status: "SIMULATED",
             legs: opp.legs,
           }),
         });
         const json = await res.json();
         if (!res.ok || !json.ok) {
           if (!silentAuto) {
-            showToast(json.error || "خطا در اجرای سفارش آربیتراژ");
+            showToast(json.error || "خطا در ثبت شبیه‌سازی PAPER");
           }
           return;
         }
         await refreshWorkspace();
         showToast(
-          `${silentAuto ? "🤖 ربات خودکار: " : "✅ اجرا شد: "}${opp.strategyLabel} (${
+          `${silentAuto ? "🤖 شبیه‌سازی خودکار PAPER: " : "🧪 شبیه‌سازی PAPER: "}${opp.strategyLabel} (${
             opp.coin
-          }) | سود خالص: ${formatSignedInt(opp.netProfitIrt)} تومان (FILLED)`
+          }) | برآورد سود: ${formatSignedInt(opp.netProfitIrt)} تومان (SIMULATED)`
         );
       } finally {
         setQuickExecId(null);
@@ -240,6 +240,10 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
   ]);
 
   async function handleSwitchMode(targetMode: "PAPER" | "LIVE") {
+    if (targetMode === "LIVE") {
+      showToast("⛔ حالت LIVE فعلاً قفل است؛ از PAPER استفاده کنید.");
+      return;
+    }
     if (targetMode === data.config.tradingMode) return;
     setSwitchingMode(true);
     try {
@@ -250,11 +254,7 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
       });
       if (res.ok) {
         await refreshWorkspace();
-        showToast(
-          targetMode === "LIVE"
-            ? "حالت سامانه به 🟢 معامله واقعی (LIVE) تغییر یافت."
-            : "حالت سامانه به 🟡 معامله کاغذی (PAPER) تغییر یافت."
-        );
+        showToast("حالت سامانه به 🟡 معامله کاغذی (PAPER) تغییر یافت.");
       }
     } finally {
       setSwitchingMode(false);
@@ -280,8 +280,8 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
         await refreshWorkspace();
         showToast(
           nextState
-            ? "🤖 ربات اجرای خودکار Arbix Pro فعال شد."
-            : "ربات اجرای خودکار متوقف شد."
+            ? "🤖 شبیه‌سازی خودکار PAPER فعال شد؛ هیچ سفارش صرافی ثبت نمی‌شود."
+            : "شبیه‌سازی خودکار PAPER متوقف شد."
         );
       }
     } finally {
@@ -481,15 +481,12 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
               </button>
               <button
                 type="button"
-                disabled={switchingMode}
-                onClick={() => handleSwitchMode("LIVE")}
-                className={`rounded-lg px-3 py-1.5 text-xs font-extrabold transition ${
-                  data.config.tradingMode === "LIVE"
-                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
+                disabled
+                aria-label="LIVE execution is disabled"
+                title="ارسال سفارش واقعی تا تکمیل و تأیید گیت‌های ایمنی غیرفعال است"
+                className="cursor-not-allowed rounded-lg px-3 py-1.5 text-xs font-extrabold text-slate-600 opacity-70"
               >
-                🟢 معامله واقعی (LIVE)
+                ⛔ LIVE غیرفعال
               </button>
             </div>
 
@@ -498,6 +495,7 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
               type="button"
               disabled={togglingBot}
               onClick={handleToggleAutoBot}
+              title="فقط شبیه‌سازی PAPER؛ هیچ سفارش واقعی ارسال نمی‌شود"
               className={`flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition ${
                 data.config.autoExecuteEnabled
                   ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-200 shadow-md shadow-emerald-500/10"
@@ -513,8 +511,8 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
               />
               <span>
                 {data.config.autoExecuteEnabled
-                  ? "ربات خودکار: روشن"
-                  : "ربات خودکار: خاموش"}
+                  ? "شبیه‌سازی PAPER: روشن"
+                  : "شبیه‌سازی PAPER: خاموش"}
               </span>
             </button>
 
@@ -988,7 +986,7 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
               }`}
             >
               <LineChart className="h-4 w-4" />
-              <span>لاگ اجراهای FILLED و نمودار سود</span>
+              <span>سوابق PAPER و گزارش‌های تأییدشده</span>
               <span
                 className={`font-num rounded-full px-2 py-0.5 text-[10px] ${
                   activeTab === "journal"
@@ -1078,7 +1076,7 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
                         فرصت‌های زنده آربیتراژ مثلثی (داخل یک صرافی)
                       </h2>
                       <p className="text-xs text-slate-400">
-                        تبدیل ۳ پله‌ای آنی (`IRT → COIN → USDT → IRT` و برعکس) بدون نیاز به انتقال شبکه
+                        محاسبهٔ سناریوی ۳ پله‌ای (`IRT → COIN → USDT → IRT`)؛ این نما سفارش صرافی اجرا نمی‌کند.
                       </p>
                     </div>
 
@@ -1236,10 +1234,10 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
                     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
                       <div>
                         <h2 className="text-base font-bold text-white">
-                          فرصت‌های آربیتراژ دوطرفه هم‌زمان (والکس ↔ نوبیتکس)
+                          اختلاف قیمت دوطرفهٔ محاسباتی (والکس ↔ نوبیتکس)
                         </h2>
                         <p className="text-xs text-slate-400">
-                          خرید آنی در صرافی ارزان‌تر و فروش هم‌زمان از موجودی صرافی گران‌تر بدون ریسک زمان انتقال بلاکچین
+                          برآورد اختلاف قیمت با فرض موجودی ازپیش‌توزیع‌شده؛ ریسک اجرای واقعی یا انتقال دارایی در این شبیه‌سازی پوشش داده نمی‌شود.
                         </p>
                       </div>
 
@@ -1516,10 +1514,7 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
         {/* TAB 4: WALLETS, API KEYS, DIAGNOSTICS & TELEGRAM CONFIG */}
         {activeTab === "settings" && (
           <div className="space-y-6">
-            <SystemHealthAndBrowserRelay
-              onSyncedQuotes={() => refreshWorkspace()}
-              onShowToast={showToast}
-            />
+            <SystemHealthAndBrowserRelay onShowToast={showToast} />
             <WalletsAndConfigPanel
               config={data.config}
               balances={data.balances}
@@ -1564,7 +1559,7 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
           onExecuted={async () => {
             await refreshWorkspace();
             showToast(
-              "معامله با موفقیت FILLED شد و گزارش به فید تلگرام ارسال گردید."
+              "شبیه‌سازی PAPER ثبت شد؛ هیچ سفارشی در صرافی اجرا نشد. وضعیت ارسال گزارش تلگرام در فید نمایش داده می‌شود."
             );
           }}
         />

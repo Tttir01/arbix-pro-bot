@@ -110,20 +110,37 @@ export function formatCoinAmount(amount: number): string {
  * Generates the exact Arbix Pro Telegram execution report string.
  */
 export function buildArbixTelegramReport(input: ExecutionReportInput): string {
-  const isLive = input.mode === "LIVE";
-  const modeText = isLive
-    ? "🟢 معامله واقعی (LIVE)"
-    : "🟡 معامله کاغذی (PAPER)";
+  const isLiveVerified =
+    input.mode === "LIVE" && input.status === "LIVE_VERIFIED";
+  const isUnverifiedLive = input.mode === "LIVE" && !isLiveVerified;
+  const modeText = isLiveVerified
+    ? "🟢 LIVE (تطبیق‌شده با صرافی)"
+    : isUnverifiedLive
+      ? "⚠️ رکورد LIVE تاریخی/تأییدنشده"
+      : "🟡 معامله کاغذی (PAPER)";
 
   const headerEmoji =
     input.status === "REJECTED"
       ? "❌"
-      : input.netProfitIrt >= 0
-      ? "✅"
-      : "⚠️";
+      : isUnverifiedLive
+        ? "⚠️"
+        : input.netProfitIrt >= 0
+          ? "✅"
+          : "⚠️";
+
+  const reportTitle = isLiveVerified
+    ? "گزارش اجرای تأییدشدهٔ آربیتراژ"
+    : isUnverifiedLive
+      ? "گزارش رکورد LIVE تأییدنشده"
+      : "گزارش شبیه‌سازی آربیتراژ";
+  const statusText = isUnverifiedLive
+    ? "UNVERIFIED (legacy LIVE record)"
+    : input.mode !== "LIVE" && input.status === "FILLED"
+      ? "SIMULATED (legacy PAPER record)"
+      : input.status;
 
   return [
-    `${headerEmoji} گزارش اجرای آربیتراژ — Arbix Pro`,
+    `${headerEmoji} ${reportTitle} — Arbix Pro`,
     `حالت: ${modeText}`,
     `استراتژی: ${input.strategyLabel}`,
     `مسیر: `,
@@ -133,7 +150,7 @@ export function buildArbixTelegramReport(input: ExecutionReportInput): string {
     `${formatInt(input.capitalIrt)} تومان`,
     `سود/زیان خالص: ${formatSignedInt(input.netProfitIrt)} تومان (${formatSignedPct(input.netProfitPct)})`,
     `کارمزد کل: ${formatInt(input.totalFeeIrt)} تومان | اسلیپیج: ${formatInt(input.slippageIrt)} تومان`,
-    `زمان اجرا: ${Math.round(input.executionMs)}ms | وضعیت: ${input.status}`,
+    `زمان اجرا: ${Math.round(input.executionMs)}ms | وضعیت: ${statusText}`,
   ].join("\n");
 }
 
@@ -150,20 +167,20 @@ export function buildArbixDailySummaryReport(params: {
 }): string {
   const modeText =
     params.mode === "LIVE"
-      ? "🟢 معامله واقعی (LIVE)"
-      : "🟡 معامله کاغذی (PAPER)";
+      ? "⛔️ LIVE قفل است؛ رکوردهای LIVE تاریخی تأییدنشده‌اند"
+      : "🟡 PAPER — نتیجه‌ها شبیه‌سازی‌اند";
 
   return [
-    `📊 بیلان عملکرد آربیتراژ — Arbix Pro`,
+    `📊 بیلان برآوردها و شبیه‌سازی‌ها — Arbix Pro`,
     `حالت فعال: ${modeText}`,
-    `تعداد کل اجراها: ${params.totalExecutions} (${params.filledExecutions} FILLED)`,
+    `تعداد کل رکوردها: ${params.totalExecutions} (${params.filledExecutions} تکمیل‌شده/شبیه‌سازی‌شده)`,
     `نرخ برد (Win Rate): ${Math.round(params.winRatePct)}%`,
     ``,
-    `سود/زیان خالص کل: ${formatSignedInt(params.cumulativeNetProfitIrt)} تومان`,
-    `کارمزد کل پرداختی: ${formatInt(params.cumulativeFeesIrt)} تومان`,
-    `مجموع اسلیپیج: ${formatInt(params.cumulativeSlippageIrt)} تومان`,
-    `میانگین سرعت اجرا: ${Math.round(params.avgExecutionMs)}ms`,
-    `برترین موتور سودده: ${params.bestStrategyLabel}`,
+    `سود/زیان محاسباتی کل: ${formatSignedInt(params.cumulativeNetProfitIrt)} تومان`,
+    `برآورد کارمزد: ${formatInt(params.cumulativeFeesIrt)} تومان`,
+    `برآورد اسلیپیج: ${formatInt(params.cumulativeSlippageIrt)} تومان`,
+    `میانگین زمان مدل/شبیه‌سازی: ${Math.round(params.avgExecutionMs)}ms`,
+    `برترین استراتژی بر اساس برآوردها: ${params.bestStrategyLabel}`,
   ].join("\n");
 }
 
@@ -178,15 +195,16 @@ export function buildArbixStatusReport(params: {
   minNetProfitPct: number;
   defaultCapitalIrt: number;
 }): string {
-  const modeText =
-    params.mode === "LIVE"
-      ? "🟢 معامله واقعی (LIVE)"
-      : "🟡 معامله کاغذی (PAPER)";
+  const isLiveLocked = params.mode === "LIVE";
+  const modeText = isLiveLocked
+    ? "⛔️ LIVE قفل است؛ سفارش واقعی ارسال نمی‌شود"
+    : "🟡 شبیه‌سازی کاغذی (PAPER)";
+  const paperAutomationActive = params.autoExecute && !isLiveLocked;
 
   return [
-    `🛰 وضعیت لحظه‌ای سامانه — Arbix Pro`,
+    `🛰 وضعیت سامانه — Arbix Pro`,
     `حالت معاملاتی: ${modeText}`,
-    `ربات خودکار: ${params.autoExecute ? "🟢 روشن (ACTIVE)" : "⚪️ خاموش (IDLE)"}`,
+    `پایش خودکار PAPER: ${paperAutomationActive ? "🟡 روشن (فقط شبیه‌سازی)" : "⚪️ خاموش"}`,
     `سپر توقف اضطراری: ${params.killSwitch ? "🔴 فعال (LOCKED)" : "🟢 عادی (READY)"}`,
     ``,
     `تتر والکس: ${formatInt(params.wallexUsdtIrt)} ت (${params.wallexLatencyMs}ms)`,
@@ -207,27 +225,27 @@ export function buildArbixRebalanceReport(params: {
   status: string;
   txRef: string;
 }): string {
-  const modeText =
-    params.mode === "LIVE"
-      ? "🟢 انتقال واقعی (LIVE)"
-      : "🟡 انتقال کاغذی (PAPER)";
+  const isLive = params.mode === "LIVE";
+  const modeText = isLive
+    ? "⛔ انتقال واقعی غیرفعال (LIVE locked)"
+    : "🟡 شبیه‌سازی انتقال (PAPER) — بدون تراکنش شبکه";
 
   return [
-    `🔄 گزارش توازن موجودی — Arbix Pro`,
+    `🔄 ${isLive ? "گزارش توازن موجودی" : "گزارش شبیه‌سازی توازن موجودی"} — Arbix Pro`,
     `حالت: ${modeText}`,
-    `مسیر انتقال: ${params.fromExchangeFa} ← ${params.toExchangeFa}`,
+    `مسیر فرضی: ${params.fromExchangeFa} ← ${params.toExchangeFa}`,
     `دارایی و مقدار: ${
       params.asset === "IRT"
         ? `${formatInt(params.amount)} تومان`
         : `${formatCoinAmount(params.amount)} ${params.asset}`
     }`,
-    `شبکه انتقال: ${params.network}`,
+    `شبکهٔ انتخاب‌شدهٔ شبیه‌سازی: ${params.network}`,
     `کارمزد شبکه: ${
       params.asset === "IRT"
         ? `${formatInt(params.networkFeeIrt)} تومان`
         : `${params.networkFeeAsset} ${params.asset} (${formatInt(params.networkFeeIrt)} تومان)`
     }`,
-    `کد پیگیری: ${params.txRef} | وضعیت: ${params.status}`,
+    `شناسهٔ محلی PAPER (نه شناسهٔ تراکنش): ${params.txRef} | وضعیت: ${params.status}`,
   ].join("\n");
 }
 

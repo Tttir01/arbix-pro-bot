@@ -3,7 +3,6 @@ import {
   arbixConfig,
   arbixExecutions,
   exchangeBalances,
-  liveOrderQueue,
 } from "@/db/schema";
 import { and, eq, sql } from "drizzle-orm";
 import { loadArbixWorkspace } from "./workspace-data";
@@ -31,7 +30,7 @@ export const ARBIX_INLINE_MENU: TelegramInlineButton[][] = [
   ],
   [
     { text: "🔥 ۳ سیگنال برتر (/top)", callback_data: "/top" },
-    { text: "⚡️ اجرای بهترین (/exec)", callback_data: "/exec" },
+    { text: "🧪 شبیه‌سازی بهترین PAPER (/exec)", callback_data: "/exec" },
   ],
   [
     { text: "💰 کمترین سرمایه 50K", callback_data: "/cap min" },
@@ -39,17 +38,17 @@ export const ARBIX_INLINE_MENU: TelegramInlineButton[][] = [
   ],
   [
     { text: "🟡 کاغذی (PAPER)", callback_data: "/paper" },
-    { text: "🟢 واقعی (LIVE)", callback_data: "/live" },
+    { text: "⛔ LIVE غیرفعال", callback_data: "/live" },
   ],
   [
     { text: "🌡 نقشه سود", callback_data: "/heatmap" },
-    { text: "⚖️ توازن دارایی", callback_data: "/rebalance" },
+    { text: "📊 پیشنهاد توازن", callback_data: "/rebalance" },
     { text: "📈 رشد مرکب", callback_data: "/compound" },
   ],
   [
-    { text: "🤖 ربات روشن", callback_data: "/autoon" },
-    { text: "⏸ ربات خاموش", callback_data: "/autooff" },
-    { text: "🚨 قفل Kill", callback_data: "/kill" },
+    { text: "🟡 اجرای خودکار PAPER", callback_data: "/autoon" },
+    { text: "⏸ توقف خودکار", callback_data: "/autooff" },
+    { text: "🚨 توقف اضطراری", callback_data: "/kill" },
   ],
   [
     { text: "🔐 وضعیت امنیت", callback_data: "/vault" },
@@ -83,8 +82,8 @@ export async function processArbixBotCommand(
       `🎛 پنل کنترل شیشه‌ای — Arbix Pro`,
       `حالت فعلی: ${
         workspace.config.tradingMode === "LIVE"
-          ? "🟢 معامله واقعی (LIVE)"
-          : "🟡 معامله کاغذی (PAPER)"
+          ? "⛔️ LIVE قفل است؛ فقط PAPER مجاز است"
+          : "🟡 شبیه‌سازی کاغذی (PAPER)"
       }`,
       `سرمایه هر پله: ${formatInt(workspace.config.defaultCapitalIrt)} تومان`,
       `رشد مرکب خودکار سود: ${
@@ -239,24 +238,12 @@ export async function processArbixBotCommand(
       .set({ tradingMode: "PAPER", updatedAt: new Date() })
       .where(eq(arbixConfig.id, rawCfg.id));
     replyText = `🟡 فرمان تلگرام اجرا شد:\nحالت سامانه روی «معامله کاغذی (PAPER)» قرار گرفت.`;
-  } else if (cmd === "/live" && rawCfg) {
-    replyText = [
-      "⚠️ تغییر به حالت LIVE فقط پس از تأیید جداگانه انجام می‌شود.",
-      "در این حالت فرمان اجرای سفارش می‌تواند به پل اجرایی ارسال شود.",
-      "برای تأیید، دکمه زیر را بزنید؛ در غیر این صورت PAPER را نگه دارید.",
-    ].join("\n");
-    customInlineKeyboard = [
-      [
-        { text: "✅ تأیید تغییر به LIVE", callback_data: "/live_confirm" },
-        { text: "↩️ لغو و ماندن در PAPER", callback_data: "/paper" },
-      ],
-    ];
-  } else if (cmd === "/live_confirm" && rawCfg) {
+  } else if ((cmd === "/live" || cmd === "/live_confirm") && rawCfg) {
     await db
       .update(arbixConfig)
-      .set({ tradingMode: "LIVE", updatedAt: new Date() })
+      .set({ tradingMode: "PAPER", autoExecuteEnabled: false, updatedAt: new Date() })
       .where(eq(arbixConfig.id, rawCfg.id));
-    replyText = "🟢 حالت سامانه به LIVE تغییر کرد. اجرای سفارش همچنان فقط با فرمان جداگانه و پس از بررسی وضعیت پل ممکن است.";
+    replyText = "⛔️ حالت LIVE و ارسال سفارش واقعی در این نسخه قفل است. سامانه روی PAPER نگه داشته شد؛ هیچ سفارش واقعی ارسال نشد.";
   } else if (cmd === "/autoon" && rawCfg) {
     if (rawCfg.killSwitchActive) {
       replyText = `⛔️ سپر توقف اضطراری (Kill-Switch) فعال است! ابتدا دستور /unlock را ارسال کنید.`;
@@ -265,7 +252,7 @@ export async function processArbixBotCommand(
         .update(arbixConfig)
         .set({ autoExecuteEnabled: true, updatedAt: new Date() })
         .where(eq(arbixConfig.id, rawCfg.id));
-      replyText = `🤖 فرمان تلگرام اجرا شد:\nربات اجرای خودکار Arbix Pro روشن شد.`;
+      replyText = `🤖 فرمان تلگرام اجرا شد:\nپایش خودکار PAPER روشن شد؛ این حالت سفارش صرافی ثبت نمی‌کند.`;
     }
   } else if (cmd === "/autooff" && rawCfg) {
     await db
@@ -346,22 +333,25 @@ export async function processArbixBotCommand(
         replyText = "⏳ در این لحظه سیگنال سوددهی برای نمایش وجود ندارد.";
       } else {
         replyText = [
-          "⚠️ تأیید اجرای سیگنال",
+          "⚠️ تأیید اجرای سیگنال PAPER",
           `رمزارز: ${best.coin}`,
           `مسیر: ${best.path}`,
           `سرمایه: ${formatInt(best.capitalIrt)} تومان`,
           `سود خالص تخمینی: ${formatSignedInt(best.netProfitIrt)} تومان (${formatSignedPct(best.netProfitPct)})`,
-          `حالت فعلی: ${workspace.config.tradingMode}`,
-          "این برآورد تضمین سود نیست. برای ادامه تأیید کنید.",
+          "این شبیه‌سازی تضمین سود یا اجرای صرافی نیست.",
         ].join("\n");
         customInlineKeyboard = [[
-          { text: "✅ تأیید اجرا", callback_data: "/exec_confirm" },
+          { text: "✅ تأیید شبیه‌سازی PAPER", callback_data: "/exec_confirm" },
           { text: "❌ لغو", callback_data: "/menu" },
         ]];
       }
-    } else {
-    if (rawCfg.killSwitchActive) {
-      replyText = `⛔️ سپر توقف اضطراری (Kill-Switch) فعال است! ابتدا دستور /unlock را بزنید.`;
+    } else if (workspace.config.tradingMode === "LIVE") {
+      await db.update(arbixConfig)
+        .set({ tradingMode: "PAPER", autoExecuteEnabled: false, updatedAt: new Date() })
+        .where(eq(arbixConfig.id, rawCfg.id));
+      replyText = "⛔️ اجرای LIVE مسدود است؛ حالت PAPER شد و هیچ سفارشی به صرافی یا پل فرستاده نشد.";
+    } else if (rawCfg.killSwitchActive) {
+      replyText = "⛔️ سپر توقف اضطراری (Kill-Switch) فعال است؛ اجرای PAPER نیز انجام نشد.";
     } else {
       const best = [
         ...workspace.snapshot.triangularOpportunities,
@@ -369,34 +359,7 @@ export async function processArbixBotCommand(
       ].sort((a, b) => b.netProfitIrt - a.netProfitIrt)[0];
 
       if (!best || best.netProfitIrt <= 0) {
-        replyText = `⏳ در این لحظه سیگنال با سود خالص مثبت در بازار یافت نشد.`;
-      } else if (workspace.config.tradingMode === "LIVE") {
-        const bridgeOnline =
-          rawCfg.lastBridgeHeartbeatAt &&
-          Date.now() - new Date(rawCfg.lastBridgeHeartbeatAt).getTime() <= 12_000;
-
-        if (bridgeOnline) {
-          await db.insert(liveOrderQueue).values({
-            strategyType: best.strategyType,
-            strategyLabel: best.strategyLabel,
-            path: best.path,
-            coin: best.coin,
-            capitalIrt: best.capitalIrt,
-            expectedNetProfitIrt: best.netProfitIrt,
-            legsJson: JSON.stringify(best.legs),
-            status: "PENDING_BRIDGE",
-          });
-          replyText = `⚡️ سفارش واقعی ${best.coin} به «پل اجرایی ایران» ارسال شد؛ پس از تایید صرافی گزارش FILLED ارسال می‌گردد.`;
-        } else {
-          replyText = [
-            `⚠️ سفارش واقعی ثبت نشد (هیچ معامله ساختگی درج نگردید):`,
-            `سرور ابری خارج از ایران به دلیل فایروال جغرافیایی (Geo-IP) نوبیتکس و والکس دسترسی مستقیم به هسته صرافی ندارد.`,
-            ``,
-            `✅ راه‌حل اجرایی:`,
-            `۱) از بالای داشبورد دکمه «پل اجرایی ایران (Iran Bridge)» را بزنید و فایل arbix-iran-bridge.mjs را روی کامپیوتر خود در ایران اجرا کنید تا سفارش واقعی مستقیم در حساب صرافی شما ثبت شود؛`,
-            `۲) یا برای تست شبیه‌سازی دستور /paper را بفرستید.`,
-          ].join("\n");
-        }
+        replyText = "⏳ در این لحظه سیگنال با سود خالص مثبت برای شبیه‌سازی یافت نشد.";
       } else {
         const execMs = Math.max(155, best.estimatedExecutionMs - 6);
         await db
@@ -427,11 +390,11 @@ export async function processArbixBotCommand(
             netProfitIrt: best.netProfitIrt,
             netProfitPct: Number(best.netProfitPct.toFixed(2)),
             executionMs: execMs,
-            status: "FILLED",
+            status: "SIMULATED",
             legsJson: JSON.stringify(best.legs),
-            exchangeOrderIdsJson: JSON.stringify(["PAPER-TG-EXEC"]),
+            exchangeOrderIdsJson: "[]",
             telegramSent: true,
-            telegramStatus: "SENT",
+            telegramStatus: "SIMULATED",
           })
           .returning();
 
@@ -449,13 +412,12 @@ export async function processArbixBotCommand(
         });
       }
     }
-    }
   } else {
     attachMenu = true;
     replyText = [
       `🤖 راهنمای دستورات و پنل شیشه‌ای — Arbix Pro`,
       `/menu — نمایش دکمه‌های شیشه‌ای کنترل سریع`,
-      `/exec — اجرای بهترین سیگنال لحظه‌ای`,
+      `/exec — درخواست شبیه‌سازی PAPER برای بهترین سیگنال`,
       `/cap min — تنظیم روی کمترین سرمایه (۵۰ هزار ت)`,
       `/cap 100000 — تغییر سرمایه به مبلغ دلخواه`,
       `/compound — روشن/خاموش کردن رشد مرکب خودکار`,

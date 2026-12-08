@@ -148,7 +148,7 @@ export async function ensureArbixSeeded(): Promise<void> {
             netProfitIrt: 84_650,
             netProfitPct: 0.34,
             executionMs: 248,
-            status: "FILLED",
+            status: "SIMULATED",
             executedAt: new Date(now - 260 * min),
           },
           {
@@ -164,7 +164,7 @@ export async function ensureArbixSeeded(): Promise<void> {
             netProfitIrt: 70_860,
             netProfitPct: 0.39,
             executionMs: 294,
-            status: "FILLED",
+            status: "SIMULATED",
             executedAt: new Date(now - 185 * min),
           },
           {
@@ -180,7 +180,7 @@ export async function ensureArbixSeeded(): Promise<void> {
             netProfitIrt: 96_400,
             netProfitPct: 0.48,
             executionMs: 267,
-            status: "FILLED",
+            status: "SIMULATED",
             executedAt: new Date(now - 115 * min),
           },
           {
@@ -196,7 +196,7 @@ export async function ensureArbixSeeded(): Promise<void> {
             netProfitIrt: 59_050,
             netProfitPct: 0.39,
             executionMs: 289,
-            status: "FILLED",
+            status: "SIMULATED",
             executedAt: new Date(now - 54 * min),
           },
           // Exact execution record matching the user's Arbix Pro report!
@@ -213,7 +213,7 @@ export async function ensureArbixSeeded(): Promise<void> {
             netProfitIrt: 82_464,
             netProfitPct: 0.46,
             executionMs: 311,
-            status: "FILLED",
+            status: "SIMULATED",
             executedAt: new Date(now - 11 * min),
           },
         ];
@@ -224,8 +224,8 @@ export async function ensureArbixSeeded(): Promise<void> {
             seedTrades.map((t) => ({
               ...t,
               legsJson: "[]",
-              telegramSent: true,
-              telegramStatus: "SENT",
+              telegramSent: false,
+              telegramStatus: "SIMULATED",
             }))
           )
           .returning();
@@ -386,8 +386,8 @@ export async function ensureArbixSeeded(): Promise<void> {
             networkFeeAsset: 1.0,
             networkFeeIrt: 89_650,
             estimatedMinutes: 2,
-            status: "COMPLETED",
-            txRef: "ARB-TRC20-8841F9",
+            status: "SIMULATED",
+            txRef: "PAPER-SIM-TRC20-8841F9",
             createdAt: new Date(now - 3 * 3600 * 1000),
           },
           {
@@ -400,8 +400,8 @@ export async function ensureArbixSeeded(): Promise<void> {
             networkFeeAsset: 0.25,
             networkFeeIrt: 47_900,
             estimatedMinutes: 1,
-            status: "COMPLETED",
-            txRef: "ARB-XRPL-4190C2",
+            status: "SIMULATED",
+            txRef: "PAPER-SIM-XRPL-4190C2",
             createdAt: new Date(now - 75 * 60 * 1000),
           },
         ]);

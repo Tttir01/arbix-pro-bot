@@ -123,7 +123,7 @@ export function TelegramFeedPanel({
                   </span>
                 </>
               ) : (
-                <span>ارسال گزارش FILLED و اجرای دستورات ربات</span>
+                <span>ارسال گزارش‌های PAPER و اجرای دستورات ربات</span>
               )}
             </div>
           </div>

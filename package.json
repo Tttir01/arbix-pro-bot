@@ -6,7 +6,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:safety": "node --import=tsx --test src/lib/*.test.mjs src/app/api/*.test.mjs src/app/api/config/*.test.mjs"
   },
   "dependencies": {
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
@@ -28,8 +29,10 @@
     "typescript": "5.9.3"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.2",
     "drizzle-kit": "0.31.10",
     "eslint": "9.39.4",
-    "eslint-config-next": "16.4.6"
+    "eslint-config-next": "16.4.6",
+    "tsx": "^4.23.15"
   }
 }

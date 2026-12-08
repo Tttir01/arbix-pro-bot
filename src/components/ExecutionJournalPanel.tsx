@@ -7,6 +7,7 @@ import {
   Copy,
   Check,
   CheckCircle2,
+  AlertTriangle,
   Filter,
   Download,
 } from "lucide-react";
@@ -175,7 +176,7 @@ export function ExecutionJournalPanel({
       .slice(0, 10)}.csv`;
     link.click();
     URL.revokeObjectURL(url);
-    onShowToast("فایل CSV گزارش معاملات با موفقیت دانلود شد.");
+    onShowToast("فایل CSV سوابق اجرا و شبیه‌سازی دانلود شد.");
   }
 
   return (
@@ -190,7 +191,7 @@ export function ExecutionJournalPanel({
             <div className="flex items-center justify-between text-xs">
               <span className="font-bold text-white">{item.label}</span>
               <span className="font-num rounded bg-slate-800 px-2 py-0.5 text-slate-300">
-                {item.count} سفارش FILLED
+                {item.count} رکورد
               </span>
             </div>
             <div
@@ -202,7 +203,7 @@ export function ExecutionJournalPanel({
               {formatSignedInt(item.netProfitIrt)} تومان
             </div>
             <div className="mt-1.5 text-[11px] text-slate-400">
-              میانگین زمان اجرای موتور:{" "}
+              میانگین زمان محاسباتی ثبت‌شده:{" "}
               <strong className="font-num text-slate-200">
                 {item.avgMs || 285}ms
               </strong>
@@ -220,10 +221,10 @@ export function ExecutionJournalPanel({
             </div>
             <div>
               <h3 className="text-base font-bold text-white">
-                منحنی سود خالص تجمعی — Arbix Pro
+                جمع محاسباتی سود/زیان ثبت‌شده — Arbix Pro
               </h3>
               <p className="text-xs text-slate-400">
-                محاسبه‌شده پس از کسر تمامی کارمزدهای والکس، نوبیتکس و اسلیپیج سفارشات
+                برآورد برنامه پس از کارمزد و اسلیپیج؛ نتایج PAPER شبیه‌سازی‌اند و سود واقعی صرافی نیستند.
               </p>
             </div>
           </div>
@@ -236,7 +237,7 @@ export function ExecutionJournalPanel({
               {formatSignedInt(totalNetIrt)} تومان
             </div>
             <div className="text-xs text-slate-400">
-              مجموع از {executions.length} اجرای `FILLED`
+              مجموع محاسباتی {executions.length} رکورد
             </div>
           </div>
         </div>
@@ -354,11 +355,11 @@ export function ExecutionJournalPanel({
                       <span
                         className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
                           row.mode === "LIVE"
-                            ? "bg-emerald-500/20 text-emerald-300"
+                            ? "bg-rose-500/20 text-rose-300"
                             : "bg-amber-500/20 text-amber-300"
                         }`}
                       >
-                        {row.mode === "LIVE" ? "🟢 LIVE" : "🟡 PAPER"}
+                        {row.mode === "LIVE" ? "⚠️ LIVE · تأییدنشده" : "🟡 PAPER"}
                       </span>
                       <span className="font-bold text-white">
                         {row.strategyLabel}
@@ -436,9 +437,15 @@ export function ExecutionJournalPanel({
 
                   <td className="py-3.5 px-3">
                     <div className="flex items-center gap-1.5">
-                      <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-num text-[11px] font-bold text-emerald-300">
-                        <CheckCircle2 className="h-3 w-3" />
-                        {row.status}
+                      <span className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-num text-[11px] font-bold ${row.mode === "LIVE" ? "border-rose-500/30 bg-rose-500/10 text-rose-300" : "border-amber-500/30 bg-amber-500/10 text-amber-300"}`}>
+                        {row.mode === "LIVE" ? (
+                          <AlertTriangle className="h-3 w-3" />
+                        ) : (
+                          <CheckCircle2 className="h-3 w-3" />
+                        )}
+                        {row.mode === "LIVE"
+                          ? row.status === "LIVE_VERIFIED" ? "LIVE_VERIFIED" : "UNVERIFIED"
+                          : row.status === "FILLED" ? "SIMULATED (legacy)" : row.status}
                       </span>
                       <span className="font-num text-slate-400" dir="ltr">
                         {row.executionMs}ms

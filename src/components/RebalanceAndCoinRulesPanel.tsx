@@ -73,12 +73,12 @@ export function RebalanceAndCoinRulesPanel({
       });
       const json = await res.json();
       if (!res.ok || !json.ok) {
-        onShowToast(json.error || "خطا در اجرای انتقال توازن");
+        onShowToast(json.error || "خطا در شبیه‌سازی توازن");
         return;
       }
       await onRefresh();
       onShowToast(
-        `🔄 انتقال توازن ${rec.asset} (${rec.fromExchangeFa} ← ${rec.toExchangeFa}) ثبت و به تلگرام گزارش شد.`
+        `🔄 شبیه‌سازی توازن ${rec.asset} (${rec.fromExchangeFa} ← ${rec.toExchangeFa}) ثبت شد؛ هیچ انتقال واقعی انجام نشد.`
       );
     } finally {
       setExecutingAsset(null);
@@ -95,7 +95,7 @@ export function RebalanceAndCoinRulesPanel({
       });
       if (res.ok) {
         await onRefresh();
-        onShowToast("انتقال شبکه تأیید و به موجودی آزاد مقصد افزوده شد.");
+        onShowToast("سناریوی انتقال PAPER تکمیل شد؛ هیچ واریز شبکه‌ای انجام نشد.");
       }
     } finally {
       setSettlingTransferId(null);
@@ -155,10 +155,10 @@ export function RebalanceAndCoinRulesPanel({
             </div>
             <div>
               <h2 className="text-base font-bold text-white">
-                پایش هوشمند توازن موجودی و انتقال شبکه (والکس ↔ نوبیتکس)
+                شبیه‌ساز توازن موجودی (والکس ↔ نوبیتکس)
               </h2>
               <p className="text-xs text-slate-400">
-                تشخیص خودکار انباشت سرمایه پس از معاملات دوطرفه و پیشنهاد سریع‌ترین شبکه بلاکچین برای بازگشت به تعادل ۵۰/۵۰
+                موجودی‌های نمایش‌داده‌شده ممکن است دادهٔ دستی یا read-only باشند. این ابزار فقط دفتر محلی PAPER را تغییر می‌دهد؛ هیچ دارایی یا تراکنشی در صرافی/بلاکچین جابه‌جا نمی‌شود.
               </p>
             </div>
           </div>
@@ -173,7 +173,7 @@ export function RebalanceAndCoinRulesPanel({
                   : "text-slate-400"
               }`}
             >
-              تسویه آنی توازن
+              اعمال آنی در شبیه‌سازی
             </button>
             <button
               type="button"
@@ -184,7 +184,7 @@ export function RebalanceAndCoinRulesPanel({
                   : "text-slate-400"
               }`}
             >
-              شبیه‌سازی زمان انتقال (IN_TRANSIT)
+              شبیه‌سازی حالت انتظار
             </button>
           </div>
         </div>
@@ -278,7 +278,7 @@ export function RebalanceAndCoinRulesPanel({
                       className="flex items-center gap-1 rounded-lg bg-sky-500/20 px-2.5 py-1.5 font-bold text-sky-300 border border-sky-500/40 transition hover:bg-sky-500 hover:text-slate-950 disabled:opacity-50"
                     >
                       <Send className="h-3 w-3" />
-                      <span>{isBusy ? "در حال انتقال..." : "انتقال توازن"}</span>
+                      <span>{isBusy ? "در حال شبیه‌سازی..." : "شبیه‌سازی توازن"}</span>
                     </button>
                   )}
                 </div>
@@ -291,7 +291,7 @@ export function RebalanceAndCoinRulesPanel({
         {transfers.length > 0 && (
           <div className="mt-6 border-t border-slate-800 pt-5">
             <h3 className="text-sm font-bold text-white">
-              تاریخچه انتقال‌های توازن بین والکس و نوبیتکس
+              سوابق محلی شبیه‌سازی توازن — بدون تراکنش شبکه
             </h3>
             <div className="mt-3 overflow-x-auto">
               <table className="w-full min-w-[720px] text-right text-xs">
@@ -300,7 +300,7 @@ export function RebalanceAndCoinRulesPanel({
                     <th className="py-2.5 px-3 font-medium">مسیر صرافی</th>
                     <th className="py-2.5 px-3 font-medium">دارایی و مقدار</th>
                     <th className="py-2.5 px-3 font-medium">شبکه / کارمزد</th>
-                    <th className="py-2.5 px-3 font-medium">کد پیگیری</th>
+                    <th className="py-2.5 px-3 font-medium">شناسه محلی PAPER</th>
                     <th className="py-2.5 px-3 font-medium">وضعیت</th>
                   </tr>
                 </thead>
@@ -336,29 +336,29 @@ export function RebalanceAndCoinRulesPanel({
                       </td>
 
                       <td className="py-2.5 px-3 font-num text-slate-400" dir="ltr">
-                        {tr.txRef}
+                        {tr.txRef.startsWith("PAPER-SIM-") ? tr.txRef : `PAPER-DEMO-${tr.txRef}`}
                       </td>
 
                       <td className="py-2.5 px-3">
-                        {tr.status === "IN_TRANSIT" ? (
+                        {tr.status === "IN_TRANSIT" || tr.status === "SIMULATED_PENDING" ? (
                           <div className="flex items-center gap-2">
                             <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-300">
                               <Clock className="h-3 w-3" />
-                              IN_TRANSIT
+                              شبیه‌سازی در انتظار
                             </span>
                             <button
                               type="button"
-                              disabled={settlingTransferId === tr.id}
+                              disabled={settlingTransferId === tr.id || tr.mode === "LIVE"}
                               onClick={() => handleSettleTransfer(tr.id)}
                               className="rounded bg-emerald-500/20 px-2 py-0.5 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/30"
                             >
-                              تأیید واریز
+                              تکمیل شبیه‌سازی
                             </button>
                           </div>
                         ) : (
                           <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-300">
                             <CheckCircle2 className="h-3 w-3" />
-                            COMPLETED
+                            شبیه‌سازی‌شده
                           </span>
                         )}
                       </td>
