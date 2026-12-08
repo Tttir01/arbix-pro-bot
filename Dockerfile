@@ -5,13 +5,15 @@ WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV TZ=Asia/Tehran
 
-COPY package.json package-lock.json* ./
-RUN npm install --legacy-peer-deps
+COPY package.json package-lock.json ./
+RUN npm ci --legacy-peer-deps
 
 COPY . .
 # Dummy build-time URL (overridden at runtime by Render/Koyeb DATABASE_URL env var)
 ENV DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/app_db"
-RUN npm run build
+RUN npm run build \
+  && npm prune --omit=dev --legacy-peer-deps \
+  && npm cache clean --force
 
 EXPOSE 3000
 ENV NODE_ENV=production
