@@ -432,32 +432,23 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
                 <button
                   type="button"
                   onClick={() => setShowBridgeModal(true)}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-0.5 text-[11px] font-bold transition ${
-                    data.snapshot.feedMode === "DIRECT_IR" ||
-                    data.config.iranBridgeOnline
-                      ? "border-emerald-500/40 bg-emerald-500/20 text-emerald-300"
-                      : "border-sky-500/40 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25"
-                  }`}
-                  title="انتقال و نصب تک‌فرمانی روی سرور ایران (ابرآروان، پارس‌پک، لیارا)"
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-bold text-amber-200 transition hover:bg-amber-500/20"
+                  title="پل فقط برای همگام‌سازی read-only موجودی است؛ قیمت L2 یا اجرای سفارش فراهم نمی‌کند."
                 >
                   <Radio className="h-3 w-3" />
                   <span>
-                    {data.snapshot.feedMode === "DIRECT_IR"
-                      ? "🇮🇷 سرور ایران: اتصال مستقیم ✓"
-                      : data.config.iranBridgeOnline
-                      ? "🇮🇷 پل رایگان ایران: متصل ✓"
-                      : "🎁 سرور رایگان و پل ایران"}
+                    {data.config.iranBridgeOnline ? "پل موجودی read-only متصل" : "تنظیم پل موجودی read-only"}
                   </span>
                 </button>
               </div>
-              <p className="mt-0.5 text-[11px] text-slate-400">
-                موتور رصد و اجرای آربیتراژ مثلثی و دوطرفه آنی • پینگ والکس:{" "}
+              <p className="mt-0.5 text-[11px] leading-5 text-amber-100/80">
+                برآورد PAPER • قیمت مشاهده‌شده {data.snapshot.marketDataQuality.observedExchangeQuoteCount}/{data.snapshot.marketDataQuality.expectedExchangeQuoteCount} • تازگی زمان منبع تأیید نشده • عمق بازار مدل‌شده، نه L2 تأییدشده • زمان پاسخ والکس:{" "}
                 <span className="font-num text-slate-300">
-                  {data.snapshot.stats.wallexLatencyMs}ms
+                  {data.snapshot.stats.wallexLatencyMeasured ? `${data.snapshot.stats.wallexLatencyMs}ms` : "نامشخص"}
                 </span>{" "}
                 | نوبیتکس:{" "}
                 <span className="font-num text-slate-300">
-                  {data.snapshot.stats.nobitexLatencyMs}ms
+                  {data.snapshot.stats.nobitexLatencyMeasured ? `${data.snapshot.stats.nobitexLatencyMs}ms` : "نامشخص"}
                 </span>
               </p>
             </div>
@@ -722,29 +713,11 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
           </div>
         )}
 
-        {/* Live Mode Geo-IP Diagnostic Banner (Auto-hides when hosted on Iranian Server!) */}
-        {data.config.tradingMode === "LIVE" &&
-          data.snapshot.feedMode !== "DIRECT_IR" &&
-          !data.config.iranBridgeOnline && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-sky-500/50 bg-sky-500/10 px-5 py-3.5 text-xs text-sky-100 shadow-lg">
-              <div className="space-y-1">
-                <div className="font-extrabold text-emerald-300">
-                  🎁 استقرار ۱۰۰٪ رایگان همیشگی + اتصال مستقیم والکس و نوبیتکس (۰ تومان)
-                </div>
-                <p className="text-slate-300">
-                  بسته آماده سرورهای رایگان (`Liara` با اعتبار هدیه ایران، `Render.com` و `Vercel + Neon` رایگان دائمی با ساخت خودکار دیتابیس) + دستور یک‌خطی پل رایگان موبایل اندروید (`Termux`) آماده است:
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowBridgeModal(true)}
-                className="flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-extrabold text-slate-950 shadow-md transition hover:bg-emerald-400"
-              >
-                <Radio className="h-4 w-4" />
-                <span>دریافت سرور رایگان (۰ تومان)</span>
-              </button>
-            </div>
-          )}
+        {data.config.tradingMode === "LIVE" && (
+          <div className="rounded-2xl border border-rose-500/50 bg-rose-500/10 px-5 py-3.5 text-xs text-rose-100">
+            <strong>حالت LIVE قدیمی تشخیص داده شد.</strong> این نسخه اجرای واقعی ندارد؛ حالت PAPER را نگه دارید. پل موجودی read-only و قیمت‌های مستقیم، مجوز یا آمادگی معامله نیستند.
+          </div>
+        )}
 
         {/* 4 KPI Summary Cards */}
         <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -782,11 +755,11 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
             </div>
           </div>
 
-          {/* KPI 2: Best Live Opportunity */}
+          {/* KPI 2: Best PAPER estimate */}
           <div className="rounded-2xl border border-slate-800/90 bg-[#0C1322] p-5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-slate-400">
-                بهترین سیگنال لحظه‌ای
+                بهترین برآورد سود PAPER
               </span>
               <Zap className="h-4 w-4 text-amber-400" />
             </div>
@@ -815,7 +788,7 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
                     onClick={() => setPreviewOpportunity(topBestOpportunity)}
                     className="shrink-0 font-bold text-emerald-400 hover:text-emerald-300"
                   >
-                    اجرا ←
+                    پیش‌نمایش PAPER ←
                   </button>
                 </div>
               </>
@@ -1073,7 +1046,7 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
                     <div>
                       <h2 className="text-base font-bold text-white">
-                        فرصت‌های زنده آربیتراژ مثلثی (داخل یک صرافی)
+                        سناریوهای برآوردی آربیتراژ مثلثی (PAPER)
                       </h2>
                       <p className="text-xs text-slate-400">
                         محاسبهٔ سناریوی ۳ پله‌ای (`IRT → COIN → USDT → IRT`)؛ این نما سفارش صرافی اجرا نمی‌کند.

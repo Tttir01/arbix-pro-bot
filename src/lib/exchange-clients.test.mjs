@@ -5,6 +5,7 @@ import { getConfigPatchLockReason } from "./live-safety.ts";
 import { getTelegramBridgeCommandBlockReason } from "./telegram-bridge-safety.ts";
 import {
   buildArbixRebalanceReport,
+  buildArbixStatusReport,
   buildArbixTelegramReport,
 } from "./format.ts";
 
@@ -25,6 +26,30 @@ test("config lock rejects LIVE and new exchange credentials before storage acces
     getConfigPatchLockReason({ tradingMode: "PAPER", wallexApiKey: "  " }),
     null
   );
+});
+
+test("Telegram status distinguishes estimated prices from observed quotes and marks depth unverified", () => {
+  const report = buildArbixStatusReport({
+    mode: "PAPER",
+    autoExecute: true,
+    killSwitch: false,
+    wallexUsdtIrt: 90_000,
+    nobitexUsdtIrt: 91_000,
+    wallexLatencyMs: 105,
+    nobitexLatencyMs: 95,
+    wallexLatencyMeasured: false,
+    nobitexLatencyMeasured: true,
+    wallexStableQuoteObserved: false,
+    nobitexStableQuoteObserved: true,
+    minNetProfitPct: 0.25,
+    defaultCapitalIrt: 100_000,
+  });
+
+  assert.match(report, /قیمت برآوردی USDT\/IRT والکس/);
+  assert.match(report, /قیمت مشاهده‌شده USDT\/IRT نوبیتکس/);
+  assert.match(report, /عمق بازار مدل‌شده و LIVE قفل است/);
+  assert.match(report, /پایش خودکار PAPER/);
+  assert.match(report, /نامشخص/);
 });
 
 test("PAPER report is labeled as a simulation, not an exchange execution", () => {

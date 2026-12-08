@@ -102,6 +102,10 @@ export async function processArbixBotCommand(
       nobitexUsdtIrt: workspace.snapshot.nobitexUsdtIrt.last,
       wallexLatencyMs: workspace.snapshot.stats.wallexLatencyMs,
       nobitexLatencyMs: workspace.snapshot.stats.nobitexLatencyMs,
+      wallexLatencyMeasured: workspace.snapshot.stats.wallexLatencyMeasured,
+      nobitexLatencyMeasured: workspace.snapshot.stats.nobitexLatencyMeasured,
+      wallexStableQuoteObserved: workspace.snapshot.marketDataQuality.wallexStableQuoteObserved,
+      nobitexStableQuoteObserved: workspace.snapshot.marketDataQuality.nobitexStableQuoteObserved,
       minNetProfitPct: workspace.config.minNetProfitPct,
       defaultCapitalIrt: workspace.config.defaultCapitalIrt,
     });

@@ -12,6 +12,19 @@
 - Historical `LIVE` rows with a legacy `FILLED` status are treated as unverified and excluded from verified-LIVE performance totals. Only an explicit `LIVE_VERIFIED` reconciliation marker qualifies, and no current route can create one.
 - The dashboard disables the LIVE control; mobile setup no longer offers old bridge installer commands.
 
+## Remaining project work by phase
+
+| Phase | Category | Status | Completion evidence |
+| --- | --- | --- | --- |
+| 0 | Fail-closed baseline, UX, CI, and deployed safety foundation | COMPLETE for this baseline | PR #4 deployed; LIVE remains disabled. Current branch has a pending Node 24 Actions runtime update. |
+| 1 | Market-data provenance, freshness, and verified L2 | IN PROGRESS | This branch adds observed quote-coverage reporting, marks modeled depth, and removes misleading real-time/connection claims. Exchange source timestamps and verified L2 remain unavailable; no LIVE eligibility. |
+| 2 | Exchange adapters and venue symbol/lot/tick/notional/fee rules | OPEN | Reviewed read-only adapters and isolated rule-validation tests; no live order adapter. |
+| 3 | Durable intent/event journal, idempotency, order lifecycle, and recovery | OPEN | Failure-injection tests for duplicate submits, timeout, partial fill, cancel races, and restarts. |
+| 4 | Exposure/risk controls, kill-switch race handling, reconciliation, audit, and rollback | OPEN | Independent review plus tested cross-venue reconciliation and bounded stop/rollback. |
+| 5 | Isolated database integration, exchange sandbox/shadow, canary, and sign-off | OPEN | Isolated persistence + sandbox evidence, followed only by an explicitly approved limited canary and independent sign-off. |
+
+LIVE stays locked until all remaining phases are independently verified. Passing local tests does not close external integration gates.
+
 ## Required before any LIVE enablement
 
 Every gate below is **OPEN**. Passing the local safety suite does not close any of them.

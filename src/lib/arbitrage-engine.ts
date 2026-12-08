@@ -8,6 +8,7 @@ import {
   MIN_EXCHANGE_CAPITAL_IRT,
   MIN_TRIANGULAR_USDT_LEG_IRT,
 } from "./format";
+import { summarizeMarketDataQuality, type MarketDataQuality } from "./market-data-quality";
 
 export type ExchangeId = "wallex" | "nobitex";
 
@@ -170,8 +171,8 @@ export interface MarketComparisonRow {
 
 export interface ArbixScannerSnapshot {
   timestamp: string;
-  feedMode: "LIVE_HYBRID" | "DIRECT_IR";
   feedLatencyMs: number;
+  marketDataQuality: MarketDataQuality;
   wallexUsdtIrt: PairQuote;
   nobitexUsdtIrt: PairQuote;
   usdtDiffToman: number;
@@ -187,6 +188,8 @@ export interface ArbixScannerSnapshot {
     bestOverallProfitPct: number;
     wallexLatencyMs: number;
     nobitexLatencyMs: number;
+    wallexLatencyMeasured: boolean;
+    nobitexLatencyMeasured: boolean;
   };
 }
 
@@ -201,7 +204,6 @@ interface CachedSpotFeed {
   latencyMs: number;
   wallexLatencyMs?: number;
   nobitexLatencyMs?: number;
-  directIrConnected: boolean;
   spotUsdt: Record<string, SimpleQuote>;
   wallexDirectUsdtIrt?: SimpleQuote;
   nobitexDirectUsdtIrt?: SimpleQuote;
@@ -244,7 +246,6 @@ async function fetchHybridSpotPrices(
   const nobitexDirectCoinIrt: Record<string, SimpleQuote> = {};
   const nobitexDirectCoinUsdt: Record<string, SimpleQuote> = {};
 
-  let directIrConnected = false;
   let wallexDirectUsdtIrt: SimpleQuote | undefined;
   let nobitexDirectUsdtIrt: SimpleQuote | undefined;
   let wallexLatencyMs: number | undefined;
@@ -268,7 +269,6 @@ async function fetchHybridSpotPrices(
         Object.assign(wallexDirectCoinUsdt, parsed.wallexCoinUsdt ?? {});
         Object.assign(nobitexDirectCoinIrt, parsed.nobitexCoinIrt ?? {});
         Object.assign(nobitexDirectCoinUsdt, parsed.nobitexCoinUsdt ?? {});
-        directIrConnected = true;
       }
     } catch {
       // ignore malformed bridge quotes
@@ -362,7 +362,6 @@ async function fetchHybridSpotPrices(
             ask,
             last: Math.round(Number(usdtTmn.lastPrice) || (bid + ask) / 2),
           };
-          directIrConnected = true;
         }
       }
 
@@ -419,7 +418,6 @@ async function fetchHybridSpotPrices(
             ask,
             last: Math.round(Number(stUsdt.latest || 0) / 10) || Math.round((bid + ask) / 2),
           };
-          directIrConnected = true;
         }
       }
 
@@ -461,7 +459,6 @@ async function fetchHybridSpotPrices(
     latencyMs: Math.max(12, Date.now() - start),
     wallexLatencyMs,
     nobitexLatencyMs,
-    directIrConnected,
     spotUsdt,
     wallexDirectUsdtIrt,
     nobitexDirectUsdtIrt,
@@ -530,6 +527,17 @@ export async function computeArbixSnapshot(
   );
   const bucket = Math.floor(Date.now() / 4000);
   const feed = await fetchHybridSpotPrices();
+  const marketDataQuality = summarizeMarketDataQuality({
+    coinCount: ARBIX_COINS.length,
+    wallexStableQuoteObserved: Boolean(feed.wallexDirectUsdtIrt),
+    wallexCoinIrtQuoteCount: Object.keys(feed.wallexDirectCoinIrt).length,
+    wallexCoinUsdtQuoteCount: Object.keys(feed.wallexDirectCoinUsdt).length,
+    nobitexStableQuoteObserved: Boolean(feed.nobitexDirectUsdtIrt),
+    nobitexCoinIrtQuoteCount: Object.keys(feed.nobitexDirectCoinIrt).length,
+    nobitexCoinUsdtQuoteCount: Object.keys(feed.nobitexDirectCoinUsdt).length,
+    globalReferenceQuoteCount: Object.keys(feed.spotUsdt).length,
+    observedAtMs: feed.fetchedAt,
+  });
 
   const ruleMap: Record<string, ArbixCoinRuleRow> = {};
   for (const r of coinRules ?? []) {
@@ -1263,8 +1271,8 @@ export async function computeArbixSnapshot(
 
   return {
     timestamp: new Date().toISOString(),
-    feedMode: feed.directIrConnected ? "DIRECT_IR" : "LIVE_HYBRID",
     feedLatencyMs: feed.latencyMs,
+    marketDataQuality,
     wallexUsdtIrt,
     nobitexUsdtIrt,
     usdtDiffToman: nobitexUsdtIrt.last - wallexUsdtIrt.last,
@@ -1283,6 +1291,8 @@ export async function computeArbixSnapshot(
       bestOverallProfitPct,
       wallexLatencyMs: books.wallex.latencyMs,
       nobitexLatencyMs: books.nobitex.latencyMs,
+      wallexLatencyMeasured: feed.wallexLatencyMs !== undefined,
+      nobitexLatencyMeasured: feed.nobitexLatencyMs !== undefined,
     },
   };
 }
