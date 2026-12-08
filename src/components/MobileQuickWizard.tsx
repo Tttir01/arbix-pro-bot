@@ -60,6 +60,8 @@ export function MobileQuickWizard({
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+    // Read browser-only values after hydration to avoid server/client markup drift.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setOriginUrl(window.location.origin);
 
     const standalone =

@@ -154,9 +154,16 @@ export function SystemHealthAndBrowserRelay({
 
   useEffect(() => {
     if (!browserRelayOn) return;
-    syncFromUserBrowser();
-    const t = setInterval(syncFromUserBrowser, 6000);
-    return () => clearInterval(t);
+    const initialSync = window.setTimeout(() => {
+      void syncFromUserBrowser();
+    }, 0);
+    const t = window.setInterval(() => {
+      void syncFromUserBrowser();
+    }, 6000);
+    return () => {
+      window.clearTimeout(initialSync);
+      window.clearInterval(t);
+    };
   }, [browserRelayOn, syncFromUserBrowser]);
 
   async function handleRunDiagnostics() {

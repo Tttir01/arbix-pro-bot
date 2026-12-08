@@ -1,21 +1,8 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
-import { Vazirmatn, JetBrains_Mono } from "next/font/google";
+import "@fontsource-variable/vazirmatn";
+import "@fontsource-variable/jetbrains-mono";
 import "./globals.css";
-
-const vazirmatn = Vazirmatn({
-  subsets: ["arabic", "latin"],
-  weight: ["400", "500", "600", "700", "800"],
-  variable: "--font-vazirmatn",
-  display: "swap",
-});
-
-const jetbrainsMono = JetBrains_Mono({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
-  variable: "--font-mono-num",
-  display: "swap",
-});
 
 export const viewport: Viewport = {
   width: "device-width",
@@ -45,7 +32,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html
       lang="fa"
       dir="rtl"
-      className={`${vazirmatn.variable} ${jetbrainsMono.variable} dark`}
+      className="dark"
     >
       <body className="min-h-screen bg-[#060A12] font-sans text-slate-100 antialiased selection:bg-emerald-500/30 selection:text-emerald-200">
         {children}

@@ -52,6 +52,8 @@ export function IranBridgeModal({
 
   useEffect(() => {
     if (typeof window !== "undefined") {
+      // Read browser origin after hydration to keep server and client markup aligned.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setOriginUrl(window.location.origin);
     }
   }, []);

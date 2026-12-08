@@ -4,7 +4,6 @@ import {
   arbixConfig,
   arbixExecutions,
   exchangeBalances,
-  liveOrderQueue,
 } from "@/db/schema";
 import { and, eq, gte, sql } from "drizzle-orm";
 import { ensureArbixSeeded } from "@/lib/seed";
@@ -14,11 +13,7 @@ import {
   MIN_EXCHANGE_CAPITAL_IRT,
 } from "@/lib/format";
 import { dispatchTelegramMessage } from "@/lib/telegram";
-import { resolveEffectiveCredentials } from "@/lib/vault";
-import {
-  executeMultiLegLiveOrders,
-  LiveLegInput,
-} from "@/lib/exchange-clients";
+import { LiveLegInput } from "@/lib/exchange-clients";
 
 export const dynamic = "force-dynamic";
 
@@ -87,29 +82,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // If LIVE mode is active, verify exchange API keys exist
-    const creds = resolveEffectiveCredentials(cfg);
-    if (mode === "LIVE") {
-      const hasWlx = Boolean(creds.wallexApiKey);
-      const hasNbx = Boolean(creds.nobitexApiToken);
-      const strategyType = String(body.strategyType || "");
-
-      if (
-        (strategyType === "triangular_wallex" && !hasWlx) ||
-        (strategyType === "triangular_nobitex" && !hasNbx) ||
-        (strategyType === "twoway" && (!hasWlx || !hasNbx))
-      ) {
-        return NextResponse.json(
-          {
-            ok: false,
-            error:
-              "برای اجرای معامله در حالت واقعی (LIVE)، ابتدا کلید API والکس و نوبیتکس را در تب تنظیمات ثبت کنید یا حالت را روی کاغذی (PAPER) قرار دهید.",
-          },
-          { status: 400 }
-        );
-      }
-    }
-
     const strategyType = String(body.strategyType || "triangular_wallex");
     const strategyLabel = String(body.strategyLabel || "مثلثی (والکس)");
     const path = String(body.path || "IRT → LTC → USDT → IRT");
@@ -138,111 +110,17 @@ export async function POST(request: NextRequest) {
     let executionMs: number;
     let exchangeOrderIds: string[] = [];
 
-    if (mode === "LIVE") {
-      // Check if user's Iran Local Bridge is actively connected (heartbeat < 12s ago)
-      const bridgeOnline =
-        cfg?.lastBridgeHeartbeatAt &&
-        Date.now() - new Date(cfg.lastBridgeHeartbeatAt).getTime() <= 12_000;
-
-      if (bridgeOnline) {
-        // Queue order for execution by the Iran Local Bridge (from user's Iranian IP)
-        const [queued] = await db
-          .insert(liveOrderQueue)
-          .values({
-            strategyType,
-            strategyLabel,
-            path,
-            coin,
-            capitalIrt,
-            expectedNetProfitIrt: netProfitIrt,
-            legsJson: JSON.stringify(legs),
-            status: "PENDING_BRIDGE",
-          })
-          .returning();
-
-        // Poll up to 4.5s for instant bridge fill
-        const pollDeadline = Date.now() + 4500;
-        while (Date.now() < pollDeadline) {
-          await new Promise((r) => setTimeout(r, 450));
-          const [check] = await db
-            .select()
-            .from(liveOrderQueue)
-            .where(eq(liveOrderQueue.id, queued.id));
-
-          if (check?.status === "FILLED_ON_EXCHANGE") {
-            return NextResponse.json({
-              ok: true,
-              queuedViaBridge: true,
-              exchangeOrderIds: JSON.parse(check.exchangeOrderIdsJson || "[]"),
-              reportText: `✅ سفارش واقعی از طریق «پل اجرایی ایران» در صرافی ثبت شد.`,
-            });
-          }
-          if (check?.status === "FAILED_ON_EXCHANGE") {
-            return NextResponse.json(
-              {
-                ok: false,
-                error: `رد سفارش توسط صرافی: ${
-                  check.errorMessage || "موجودی یا حداقل سفارش صرافی کافی نیست."
-                }`,
-              },
-              { status: 400 }
-            );
-          }
-        }
-
-        return NextResponse.json({
-          ok: true,
-          queuedViaBridge: true,
-          reportText: `⏳ سفارش واقعی به «پل اجرایی ایران» ارسال شد و پس از تایید صرافی به تلگرام گزارش می‌شود.`,
-        });
-      }
-
-      // Otherwise try direct exchange execution (works if deployed in Iran or Iran Proxy Gateway is set)
-      const liveExec = await executeMultiLegLiveOrders({
-        strategyType,
-        capitalIrt,
-        legs,
-        wallexApiKey: creds.wallexApiKey,
-        nobitexApiToken: creds.nobitexApiToken,
-        wallexBaseUrl: cfg?.wallexBaseUrl,
-        nobitexBaseUrl: cfg?.nobitexBaseUrl,
-      });
-
-      if (!liveExec.ok) {
-        // Auto-pause Auto-Bot if Geo-IP blocked so it never spams or fakes trades
-        if (cfg?.autoExecuteEnabled && liveExec.errorCode === "GEO_IP_TIMEOUT") {
-          await db
-            .update(arbixConfig)
-            .set({ autoExecuteEnabled: false, updatedAt: new Date() })
-            .where(eq(arbixConfig.id, cfg.id));
-        }
-
-        return NextResponse.json(
-          {
-            ok: false,
-            errorCode: liveExec.errorCode,
-            error:
-              liveExec.errorMessageFa ||
-              "ارسال سفارش واقعی به صرافی ناموفق بود؛ هیچ معامله ساختگی ثبت نشد.",
-          },
-          { status: 502 }
-        );
-      }
-
-      executionMs = liveExec.totalLatencyMs;
-      exchangeOrderIds = liveExec.receipts.map((r) => r.orderId);
-    } else {
-      // PAPER MODE: Transparent paper trading simulation
-      const baseMs = Number(body.estimatedExecutionMs) || 305;
-      const jitter = Math.floor(Math.random() * 25) - 12;
-      executionMs = Math.max(145, Math.round(baseMs + jitter));
-      exchangeOrderIds = legs.map(
-        (l) =>
-          `PAPER-${l.exchange.toUpperCase()}-${Math.floor(
-            10000 + Math.random() * 90000
-          )}`
-      );
-    }
+    // LIVE mode exits above until authenticated, recoverable order execution is implemented.
+    // Keep this route's successful path explicitly paper-only.
+    const baseMs = Number(body.estimatedExecutionMs) || 305;
+    const jitter = Math.floor(Math.random() * 25) - 12;
+    executionMs = Math.max(145, Math.round(baseMs + jitter));
+    exchangeOrderIds = legs.map(
+      (l) =>
+        `PAPER-${l.exchange.toUpperCase()}-${Math.floor(
+          10000 + Math.random() * 90000
+        )}`
+    );
 
     // Update Exchange Balances in PostgreSQL
     if (strategyType === "twoway") {
