@@ -51,8 +51,8 @@ jobs:
             "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getWebhookInfo")"
           WEBHOOK_URL="$(printf '%s' "$WEBHOOK_JSON" | jq -r '.result.url // ""')"
           if [ -n "$WEBHOOK_URL" ]; then
-            echo "::error::Telegram webhook is configured; polling stopped to avoid conflict"
-            exit 1
+            echo "Telegram webhook is configured; scheduled polling is intentionally skipped."
+            exit 0
           fi
 
           UPDATES_FILE="$(mktemp)"

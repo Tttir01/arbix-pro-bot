@@ -102,6 +102,10 @@ export async function processArbixBotCommand(
       nobitexUsdtIrt: workspace.snapshot.nobitexUsdtIrt.last,
       wallexLatencyMs: workspace.snapshot.stats.wallexLatencyMs,
       nobitexLatencyMs: workspace.snapshot.stats.nobitexLatencyMs,
+      wallexLatencyMeasured: workspace.snapshot.stats.wallexLatencyMeasured,
+      nobitexLatencyMeasured: workspace.snapshot.stats.nobitexLatencyMeasured,
+      wallexStableQuoteObserved: workspace.snapshot.marketDataQuality.wallexStableQuoteObserved,
+      nobitexStableQuoteObserved: workspace.snapshot.marketDataQuality.nobitexStableQuoteObserved,
       minNetProfitPct: workspace.config.minNetProfitPct,
       defaultCapitalIrt: workspace.config.defaultCapitalIrt,
     });
@@ -222,15 +226,20 @@ export async function processArbixBotCommand(
       .slice(0, 3);
 
     replyText = [
-      `🔥 ۳ سیگنال برتر لحظه‌ای — Arbix Pro`,
+      `🔥 سیگنال‌های قابل گزارش PAPER — Arbix Pro`,
       `سرمایه مبنا: ${formatInt(workspace.config.defaultCapitalIrt)} تومان`,
       ``,
-      ...topAll.map(
-        (o, idx) =>
-          `${idx + 1}) ${o.strategyLabel}\nمسیر: ${o.path}\nسود خالص: ${formatSignedInt(
-            o.netProfitIrt
-          )} ت (${formatSignedPct(o.netProfitPct)}) | ${o.estimatedExecutionMs}ms`
-      ),
+      ...(topAll.length > 0
+        ? topAll.map(
+            (o, idx) =>
+              `${idx + 1}) ${o.strategyLabel}\nمسیر: ${o.path}\nسود خالص تخمینی: ${formatSignedInt(
+                o.netProfitIrt
+              )} ت (${formatSignedPct(o.netProfitPct)}) | ${o.estimatedExecutionMs}ms`
+          )
+        : [
+            `⛔️ هنوز سیگنالی منتشر نمی‌شود؛ timestamp منبع و عمق L2 تأیید نشده‌اند.`,
+            `محاسبات PAPER سرکوب‌شده: ${workspace.snapshot.stats.suppressedOpportunityCount}.`,
+          ]),
     ].join("\n\n");
   } else if (cmd === "/paper" && rawCfg) {
     await db
@@ -330,7 +339,7 @@ export async function processArbixBotCommand(
         ...workspace.snapshot.twoWayOpportunities,
       ].sort((a, b) => b.netProfitIrt - a.netProfitIrt)[0];
       if (!best || best.netProfitIrt <= 0) {
-        replyText = "⏳ در این لحظه سیگنال سوددهی برای نمایش وجود ندارد.";
+        replyText = `⛔️ دکمه فعال است، اما سیگنال منتشر نمی‌شود؛ تازگی منبع/L2 تأیید نشده است. محاسبات PAPER سرکوب‌شده: ${workspace.snapshot.stats.suppressedOpportunityCount}.`;
       } else {
         replyText = [
           "⚠️ تأیید اجرای سیگنال PAPER",
@@ -359,7 +368,7 @@ export async function processArbixBotCommand(
       ].sort((a, b) => b.netProfitIrt - a.netProfitIrt)[0];
 
       if (!best || best.netProfitIrt <= 0) {
-        replyText = "⏳ در این لحظه سیگنال با سود خالص مثبت برای شبیه‌سازی یافت نشد.";
+        replyText = `⛔️ شبیه‌سازی انجام نشد؛ سیگنال به‌علت تأییدنشدن تازگی منبع/L2 منتشر نشده است. محاسبات PAPER سرکوب‌شده: ${workspace.snapshot.stats.suppressedOpportunityCount}.`;
       } else {
         const execMs = Math.max(155, best.estimatedExecutionMs - 6);
         await db

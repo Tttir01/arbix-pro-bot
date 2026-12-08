@@ -8,6 +8,11 @@ import {
   MIN_EXCHANGE_CAPITAL_IRT,
   MIN_TRIANGULAR_USDT_LEG_IRT,
 } from "./format";
+import {
+  normalizeMarketQuote,
+  summarizeMarketDataQuality,
+  type MarketDataQuality,
+} from "./market-data-quality";
 
 export type ExchangeId = "wallex" | "nobitex";
 
@@ -170,8 +175,8 @@ export interface MarketComparisonRow {
 
 export interface ArbixScannerSnapshot {
   timestamp: string;
-  feedMode: "LIVE_HYBRID" | "DIRECT_IR";
   feedLatencyMs: number;
+  marketDataQuality: MarketDataQuality;
   wallexUsdtIrt: PairQuote;
   nobitexUsdtIrt: PairQuote;
   usdtDiffToman: number;
@@ -181,12 +186,15 @@ export interface ArbixScannerSnapshot {
   marketMatrix: MarketComparisonRow[];
   stats: {
     totalScannedRoutes: number;
+    suppressedOpportunityCount: number;
     profitableTriangular: number;
     profitableTwoWay: number;
     bestOverallProfitIrt: number;
     bestOverallProfitPct: number;
     wallexLatencyMs: number;
     nobitexLatencyMs: number;
+    wallexLatencyMeasured: boolean;
+    nobitexLatencyMeasured: boolean;
   };
 }
 
@@ -199,9 +207,9 @@ interface SimpleQuote {
 interface CachedSpotFeed {
   fetchedAt: number;
   latencyMs: number;
+  invalidQuoteCount: number;
   wallexLatencyMs?: number;
   nobitexLatencyMs?: number;
-  directIrConnected: boolean;
   spotUsdt: Record<string, SimpleQuote>;
   wallexDirectUsdtIrt?: SimpleQuote;
   nobitexDirectUsdtIrt?: SimpleQuote;
@@ -244,13 +252,19 @@ async function fetchHybridSpotPrices(
   const nobitexDirectCoinIrt: Record<string, SimpleQuote> = {};
   const nobitexDirectCoinUsdt: Record<string, SimpleQuote> = {};
 
-  let directIrConnected = false;
   let wallexDirectUsdtIrt: SimpleQuote | undefined;
   let nobitexDirectUsdtIrt: SimpleQuote | undefined;
   let wallexLatencyMs: number | undefined;
   let nobitexLatencyMs: number | undefined;
+  let invalidQuoteCount = 0;
+  const acceptQuote = (value: unknown): SimpleQuote | undefined => {
+    if (value === undefined || value === null) return undefined;
+    const normalized = normalizeMarketQuote(value);
+    if (!normalized) invalidQuoteCount++;
+    return normalized ?? undefined;
+  };
 
-  // 1. If Iran Bridge pushed live quotes recently, ingest them first
+  // 1. If the read-only bridge supplied quotes, validate their shape before use.
   if (bridgeOnline && bridgeLiveQuotesJson) {
     try {
       const parsed = JSON.parse(bridgeLiveQuotesJson) as {
@@ -261,14 +275,23 @@ async function fetchHybridSpotPrices(
         nobitexCoinIrt?: Record<string, SimpleQuote>;
         nobitexCoinUsdt?: Record<string, SimpleQuote>;
       };
-      if (parsed.wallexUsdtIrt?.bid && parsed.nobitexUsdtIrt?.bid) {
-        wallexDirectUsdtIrt = parsed.wallexUsdtIrt;
-        nobitexDirectUsdtIrt = parsed.nobitexUsdtIrt;
-        Object.assign(wallexDirectCoinIrt, parsed.wallexCoinIrt ?? {});
-        Object.assign(wallexDirectCoinUsdt, parsed.wallexCoinUsdt ?? {});
-        Object.assign(nobitexDirectCoinIrt, parsed.nobitexCoinIrt ?? {});
-        Object.assign(nobitexDirectCoinUsdt, parsed.nobitexCoinUsdt ?? {});
-        directIrConnected = true;
+      wallexDirectUsdtIrt = acceptQuote(parsed.wallexUsdtIrt);
+      nobitexDirectUsdtIrt = acceptQuote(parsed.nobitexUsdtIrt);
+      for (const [symbol, quote] of Object.entries(parsed.wallexCoinIrt ?? {})) {
+        const valid = acceptQuote(quote);
+        if (valid) wallexDirectCoinIrt[symbol] = valid;
+      }
+      for (const [symbol, quote] of Object.entries(parsed.wallexCoinUsdt ?? {})) {
+        const valid = acceptQuote(quote);
+        if (valid) wallexDirectCoinUsdt[symbol] = valid;
+      }
+      for (const [symbol, quote] of Object.entries(parsed.nobitexCoinIrt ?? {})) {
+        const valid = acceptQuote(quote);
+        if (valid) nobitexDirectCoinIrt[symbol] = valid;
+      }
+      for (const [symbol, quote] of Object.entries(parsed.nobitexCoinUsdt ?? {})) {
+        const valid = acceptQuote(quote);
+        if (valid) nobitexDirectCoinUsdt[symbol] = valid;
       }
     } catch {
       // ignore malformed bridge quotes
@@ -316,16 +339,8 @@ async function fetchHybridSpotPrices(
       for (const t of json.data?.ticker ?? []) {
         if (t.symbol && wanted.has(t.symbol)) {
           const sym = t.symbol.split("-")[0];
-          const bid = Number(t.buy);
-          const ask = Number(t.sell);
-          const last = Number(t.last);
-          if (bid > 0 && ask > 0) {
-            spotUsdt[sym] = {
-              bid,
-              ask,
-              last: last > 0 ? last : (bid + ask) / 2,
-            };
-          }
+          const quote = acceptQuote({ bid: t.buy, ask: t.sell, last: t.last });
+          if (quote) spotUsdt[sym] = quote;
         }
       }
     } catch {
@@ -353,45 +368,35 @@ async function fetchHybridSpotPrices(
       };
       const symbols = json.result?.symbols ?? {};
       const usdtTmn = symbols["USDTTMN"]?.stats;
-      if (usdtTmn?.bidPrice && usdtTmn?.askPrice) {
-        const bid = Math.round(Number(usdtTmn.bidPrice));
-        const ask = Math.round(Number(usdtTmn.askPrice));
-        if (bid > 30_000 && ask > 30_000) {
-          wallexDirectUsdtIrt = {
-            bid,
-            ask,
-            last: Math.round(Number(usdtTmn.lastPrice) || (bid + ask) / 2),
-          };
-          directIrConnected = true;
-        }
+      const usdtQuote = usdtTmn
+        ? acceptQuote({ bid: usdtTmn.bidPrice, ask: usdtTmn.askPrice, last: usdtTmn.lastPrice })
+        : undefined;
+      if (usdtQuote && usdtQuote.bid > 30_000 && usdtQuote.ask > 30_000) {
+        wallexDirectUsdtIrt = {
+          bid: Math.round(usdtQuote.bid),
+          ask: Math.round(usdtQuote.ask),
+          last: Math.round(usdtQuote.last),
+        };
       }
 
       for (const c of ARBIX_COINS) {
         const stTmn = symbols[`${c.symbol}TMN`]?.stats;
-        if (stTmn?.bidPrice && stTmn?.askPrice) {
-          const bid = Math.round(Number(stTmn.bidPrice));
-          const ask = Math.round(Number(stTmn.askPrice));
-          if (bid > 0 && ask > 0) {
-            wallexDirectCoinIrt[c.symbol] = {
-              bid,
-              ask,
-              last: Math.round(Number(stTmn.lastPrice) || (bid + ask) / 2),
-            };
-          }
+        const quoteIrt = stTmn
+          ? acceptQuote({ bid: stTmn.bidPrice, ask: stTmn.askPrice, last: stTmn.lastPrice })
+          : undefined;
+        if (quoteIrt) {
+          wallexDirectCoinIrt[c.symbol] = {
+            bid: Math.round(quoteIrt.bid),
+            ask: Math.round(quoteIrt.ask),
+            last: Math.round(quoteIrt.last),
+          };
         }
 
         const stUsdt = symbols[`${c.symbol}USDT`]?.stats;
-        if (stUsdt?.bidPrice && stUsdt?.askPrice) {
-          const bid = Number(stUsdt.bidPrice);
-          const ask = Number(stUsdt.askPrice);
-          if (bid > 0 && ask > 0) {
-            wallexDirectCoinUsdt[c.symbol] = {
-              bid,
-              ask,
-              last: Number(stUsdt.lastPrice) || (bid + ask) / 2,
-            };
-          }
-        }
+        const quoteUsdt = stUsdt
+          ? acceptQuote({ bid: stUsdt.bidPrice, ask: stUsdt.askPrice, last: stUsdt.lastPrice })
+          : undefined;
+        if (quoteUsdt) wallexDirectCoinUsdt[c.symbol] = quoteUsdt;
       }
     } catch {
       // ignore parse error
@@ -410,46 +415,48 @@ async function fetchHybridSpotPrices(
       };
       const stats = json.stats ?? {};
       const stUsdt = stats["usdt-rls"];
-      if (stUsdt?.bestBuy && stUsdt?.bestSell) {
-        const bid = Math.round(Number(stUsdt.bestBuy) / 10);
-        const ask = Math.round(Number(stUsdt.bestSell) / 10);
-        if (bid > 30_000 && ask > 30_000) {
-          nobitexDirectUsdtIrt = {
-            bid,
-            ask,
-            last: Math.round(Number(stUsdt.latest || 0) / 10) || Math.round((bid + ask) / 2),
-          };
-          directIrConnected = true;
-        }
+      const usdtQuote = stUsdt
+        ? acceptQuote({
+            bid: Number(stUsdt.bestBuy) / 10,
+            ask: Number(stUsdt.bestSell) / 10,
+            last: Number(stUsdt.latest || 0) / 10,
+          })
+        : undefined;
+      if (usdtQuote && usdtQuote.bid > 30_000 && usdtQuote.ask > 30_000) {
+        nobitexDirectUsdtIrt = {
+          bid: Math.round(usdtQuote.bid),
+          ask: Math.round(usdtQuote.ask),
+          last: Math.round(usdtQuote.last),
+        };
       }
 
       for (const c of ARBIX_COINS) {
         const low = c.symbol.toLowerCase();
         const stRls = stats[`${low}-rls`];
-        if (stRls?.bestBuy && stRls?.bestSell) {
-          const bid = Math.round(Number(stRls.bestBuy) / 10);
-          const ask = Math.round(Number(stRls.bestSell) / 10);
-          if (bid > 0 && ask > 0) {
-            nobitexDirectCoinIrt[c.symbol] = {
-              bid,
-              ask,
-              last: Math.round(Number(stRls.latest || 0) / 10) || Math.round((bid + ask) / 2),
-            };
-          }
+        const quoteIrt = stRls
+          ? acceptQuote({
+              bid: Number(stRls.bestBuy) / 10,
+              ask: Number(stRls.bestSell) / 10,
+              last: Number(stRls.latest || 0) / 10,
+            })
+          : undefined;
+        if (quoteIrt) {
+          nobitexDirectCoinIrt[c.symbol] = {
+            bid: Math.round(quoteIrt.bid),
+            ask: Math.round(quoteIrt.ask),
+            last: Math.round(quoteIrt.last),
+          };
         }
 
         const stUsdtPair = stats[`${low}-usdt`];
-        if (stUsdtPair?.bestBuy && stUsdtPair?.bestSell) {
-          const bid = Number(stUsdtPair.bestBuy);
-          const ask = Number(stUsdtPair.bestSell);
-          if (bid > 0 && ask > 0) {
-            nobitexDirectCoinUsdt[c.symbol] = {
-              bid,
-              ask,
-              last: Number(stUsdtPair.latest) || (bid + ask) / 2,
-            };
-          }
-        }
+        const quoteUsdt = stUsdtPair
+          ? acceptQuote({
+              bid: stUsdtPair.bestBuy,
+              ask: stUsdtPair.bestSell,
+              last: stUsdtPair.latest,
+            })
+          : undefined;
+        if (quoteUsdt) nobitexDirectCoinUsdt[c.symbol] = quoteUsdt;
       }
     } catch {
       // Ignore parse error
@@ -459,9 +466,9 @@ async function fetchHybridSpotPrices(
   cachedFeed = {
     fetchedAt: now,
     latencyMs: Math.max(12, Date.now() - start),
+    invalidQuoteCount,
     wallexLatencyMs,
     nobitexLatencyMs,
-    directIrConnected,
     spotUsdt,
     wallexDirectUsdtIrt,
     nobitexDirectUsdtIrt,
@@ -530,6 +537,19 @@ export async function computeArbixSnapshot(
   );
   const bucket = Math.floor(Date.now() / 4000);
   const feed = await fetchHybridSpotPrices();
+  const marketDataQuality = summarizeMarketDataQuality({
+    coinCount: ARBIX_COINS.length,
+    wallexStableQuoteObserved: Boolean(feed.wallexDirectUsdtIrt),
+    wallexCoinIrtQuoteCount: Object.keys(feed.wallexDirectCoinIrt).length,
+    wallexCoinUsdtQuoteCount: Object.keys(feed.wallexDirectCoinUsdt).length,
+    nobitexStableQuoteObserved: Boolean(feed.nobitexDirectUsdtIrt),
+    nobitexCoinIrtQuoteCount: Object.keys(feed.nobitexDirectCoinIrt).length,
+    nobitexCoinUsdtQuoteCount: Object.keys(feed.nobitexDirectCoinUsdt).length,
+    globalReferenceQuoteCount: Object.keys(feed.spotUsdt).length,
+    invalidQuoteCount: feed.invalidQuoteCount,
+    observedAtMs: feed.fetchedAt,
+    nowMs: Date.now(),
+  });
 
   const ruleMap: Record<string, ArbixCoinRuleRow> = {};
   for (const r of coinRules ?? []) {
@@ -1149,6 +1169,16 @@ export async function computeArbixSnapshot(
 
   twoWayOpportunities.sort((a, b) => b.netProfitIrt - a.netProfitIrt);
 
+  // Indicative calculations above may use ticker-only and modeled values. Do
+  // not publish those calculations as arbitrage opportunities unless every
+  // quote has verified source time and exchange-provided L2 depth.
+  const suppressedOpportunityCount =
+    triangularOpportunities.length + twoWayOpportunities.length;
+  if (!marketDataQuality.opportunityReportingEligible) {
+    triangularOpportunities.length = 0;
+    twoWayOpportunities.length = 0;
+  }
+
   // Market Matrix Comparison Table (Wallex vs Nobitex side-by-side)
   const marketMatrix: MarketComparisonRow[] = ARBIX_COINS.map((c) => {
     const wIrt = books.wallex.coinIrt[c.symbol];
@@ -1178,6 +1208,7 @@ export async function computeArbixSnapshot(
       bestDirection: bestDir,
     };
   });
+  if (!marketDataQuality.opportunityReportingEligible) marketMatrix.length = 0;
 
   const bestTri = triangularOpportunities[0];
   const bestTwo = twoWayOpportunities[0];
@@ -1263,8 +1294,8 @@ export async function computeArbixSnapshot(
 
   return {
     timestamp: new Date().toISOString(),
-    feedMode: feed.directIrConnected ? "DIRECT_IR" : "LIVE_HYBRID",
     feedLatencyMs: feed.latencyMs,
+    marketDataQuality,
     wallexUsdtIrt,
     nobitexUsdtIrt,
     usdtDiffToman: nobitexUsdtIrt.last - wallexUsdtIrt.last,
@@ -1274,6 +1305,7 @@ export async function computeArbixSnapshot(
     marketMatrix,
     stats: {
       totalScannedRoutes,
+      suppressedOpportunityCount,
       profitableTriangular: triangularOpportunities.filter(
         (o) => o.netProfitIrt > 0
       ).length,
@@ -1283,6 +1315,8 @@ export async function computeArbixSnapshot(
       bestOverallProfitPct,
       wallexLatencyMs: books.wallex.latencyMs,
       nobitexLatencyMs: books.nobitex.latencyMs,
+      wallexLatencyMeasured: feed.wallexLatencyMs !== undefined,
+      nobitexLatencyMeasured: feed.nobitexLatencyMs !== undefined,
     },
   };
 }

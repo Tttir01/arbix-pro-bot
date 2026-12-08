@@ -38,10 +38,10 @@ export function SpreadHeatmapStrip({
         <div className="flex items-center gap-2">
           <Flame className="h-4 w-4 text-emerald-400" />
           <h3 className="text-xs font-extrabold text-white sm:text-sm">
-            نقشه حرارتی سود خالص لحظه‌ای (۳ موتور هم‌زمان)
+            نقشه حرارتی برآورد سود PAPER (۳ سناریو)
           </h3>
           <span className="hidden text-[11px] text-slate-400 sm:inline">
-            • روی هر خانه کلیک کنید تا جزئیات عمق بازار و پیش‌نمایش شبیه‌سازی PAPER را ببینید؛ سفارش واقعی قفل است
+            • قیمت و عمق ممکن است مدل‌شده باشند؛ روی خانه کلیک کنید تا برآورد و پیش‌نمایش PAPER را ببینید؛ LIVE قفل است
           </span>
         </div>
 

@@ -389,9 +389,13 @@ export function ExecutionPreviewModal({
             </div>
           </div>
 
-          {/* 5-Level Live L2 Orderbook Depth Ladder */}
+          {/* Modelled depth estimate — not an exchange L2 order book */}
           {opportunity.asksLadder?.length > 0 && opportunity.bidsLadder?.length > 0 && (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div>
+              <p className="mb-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[11px] leading-5 text-amber-100/80">
+                عمق پنج‌سطحی زیر برآورد مدل است، نه دفتر سفارش L2 تأییدشده از صرافی؛ از آن برای تصمیم LIVE استفاده نکنید.
+              </p>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="rounded-xl border border-slate-800 bg-[#070B14] p-3.5">
                 <div className="mb-2 flex items-center justify-between text-xs">
                   <span className="font-bold text-rose-300">
@@ -465,6 +469,7 @@ export function ExecutionPreviewModal({
                   })}
                 </div>
               </div>
+            </div>
             </div>
           )}
 

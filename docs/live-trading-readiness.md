@@ -11,6 +11,21 @@
 - `/api/rebalance` refuses LIVE rather than labeling a simulated transfer as real; PAPER records and UI use `SIMULATED`/`PAPER-SIM-*`, with no blockchain transaction ID.
 - Historical `LIVE` rows with a legacy `FILLED` status are treated as unverified and excluded from verified-LIVE performance totals. Only an explicit `LIVE_VERIFIED` reconciliation marker qualifies, and no current route can create one.
 - The dashboard disables the LIVE control; mobile setup no longer offers old bridge installer commands.
+- Market ticker ingestion rejects non-finite, non-positive, and crossed quotes. Local receive age is measured with a five-second ceiling, while explicitly distinguished from exchange-provided source time.
+- The scanner suppresses every candidate arbitrage and spread-matrix row until source timestamps and exchange-provided L2 are verified; it reports the number of internal PAPER estimates suppressed. Full ticker coverage alone cannot unlock that gate.
+
+## Remaining project work by phase
+
+| Phase | Category | Status | Completion evidence |
+| --- | --- | --- | --- |
+| 0 | Fail-closed baseline, UX, and CI safety foundation | COMPLETE for the current implementation | PR #4 is deployed. This branch's CI check passes; LIVE remains disabled. |
+| 1 | Market-data provenance, freshness, and verified L2 | FAIL-CLOSED REPORTING GUARD IMPLEMENTED; provider evidence OPEN | Invalid/crossed quotes are rejected; local feed age is bounded; scanner opportunities and spread matrix are suppressed unless provenance and real L2 can be verified. Current feeds supply neither source timestamps nor L2, so no candidates are published and the provider gate remains OPEN. |
+| 2 | Exchange adapters and venue symbol/lot/tick/notional/fee rules | OPEN | Reviewed read-only adapters and isolated rule-validation tests; no live order adapter. |
+| 3 | Durable intent/event journal, idempotency, order lifecycle, and recovery | OPEN | Failure-injection tests for duplicate submits, timeout, partial fill, cancel races, and restarts. |
+| 4 | Exposure/risk controls, kill-switch race handling, reconciliation, audit, and rollback | OPEN | Independent review plus tested cross-venue reconciliation and bounded stop/rollback. |
+| 5 | Isolated database integration, exchange sandbox/shadow, canary, and sign-off | OPEN | Isolated persistence + sandbox evidence, followed only by an explicitly approved limited canary and independent sign-off. |
+
+LIVE stays locked until all remaining phases are independently verified. Passing local tests does not close external integration gates.
 
 ## Required before any LIVE enablement
 
@@ -19,11 +34,11 @@ Every gate below is **OPEN**. Passing the local safety suite does not close any 
 | Gate | Status | Evidence still required |
 | --- | --- | --- |
 | Reviewed exchange adapters: balances, symbol rules, client-ID order submission, query, cancellation, and rate limits | OPEN | Reviewed implementation plus isolated adapter tests; live order submission remains hard-locked. |
-| Authenticated, fresh market data including verified L2 for every leg, plus exchange notional/lot/tick/fee rules | OPEN | Data provenance/freshness checks and venue-specific rule validation under stale, missing, and invalid inputs. |
+| Authenticated, fresh market data including verified L2 for every leg, plus exchange notional/lot/tick/fee rules | OPEN | Local age/quote-shape validation now fails closed and prevents publishing candidates; provider-authenticated source timestamps, real L2, and reviewed venue rules are still absent. |
 | Durable order intent/event journal, idempotency before submission, and recovery from timeout, partial fill, cancel race, and restart | OPEN | Failure-injection and restart tests against isolated persistence; no verified order lifecycle exists. |
 | Cross-venue reconciliation, exposure limits, kill-switch race behavior, owner approval, audit log, and rollback | OPEN | Independent review and tests showing bounded exposure and reliable stop/rollback behavior. |
 | Isolated-database integration, exchange sandbox/shadow, bounded canary, and explicit sign-off | OPEN | These environments and approvals have not been exercised or recorded. |
 
 Dependency note: the production-only audit is clean; the full development dependency tree currently reports four moderate findings through `drizzle-kit`/`esbuild`. They remain to be reviewed—do not apply a forced major migration-tool downgrade as a blanket fix.
 
-Local route tests use a deliberately unusable localhost database URL, asserting owner-sensitive API paths require a session and self-authenticating bridges pass only to their own guards; LIVE/key config requests fail before storage access; exchange-test, legacy installers, and the quote relay return 410 without network I/O; and wallet-sync OIDC claims from an untrusted repository, Telegram bridge claims from an untrusted workflow event, missing bridge credentials, and a wrong Telegram webhook secret are rejected before storage access. An in-memory PGlite test executes the complete `CREATE TABLE IF NOT EXISTS` initializer twice, checks idempotency and LIVE reset/PAPER defaults. These tests do not integrate the production `pg` pool, deployed database, remaining API routes, exchange sandbox, or reconciliation. No live database migration, exchange API call, sandbox test, or canary has been performed here. Passing local tests/build is not evidence that trading is safe. Do not enable LIVE or use trade/withdraw API permissions while any gate is open.
+Local route tests use a deliberately unusable localhost database URL, asserting owner-sensitive API paths require a session and self-authenticating bridges pass only to their own guards; LIVE/key config requests fail before storage access; exchange-test, legacy installers, and the quote relay return 410 without network I/O; and wallet-sync OIDC claims from an untrusted repository, Telegram bridge claims from an untrusted workflow event, missing bridge credentials, and a wrong Telegram webhook secret are rejected before storage access. An in-memory PGlite test executes the complete `CREATE TABLE IF NOT EXISTS` initializer twice, checks idempotency and LIVE reset/PAPER defaults. Market-quality unit tests also cover missing/full quote sets, stale/future/missing feed times, invalid quote rejection, and fail-closed reporting without verified L2. These tests do not integrate the production `pg` pool, deployed database, remaining API routes, exchange sandbox, or reconciliation. No live database migration, exchange API call, sandbox test, or canary has been performed here. Passing local tests/build is not evidence that trading is safe. Do not enable LIVE or use trade/withdraw API permissions while any gate is open.

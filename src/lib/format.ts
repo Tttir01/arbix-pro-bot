@@ -192,6 +192,10 @@ export function buildArbixStatusReport(params: {
   nobitexUsdtIrt: number;
   wallexLatencyMs: number;
   nobitexLatencyMs: number;
+  wallexLatencyMeasured: boolean;
+  nobitexLatencyMeasured: boolean;
+  wallexStableQuoteObserved: boolean;
+  nobitexStableQuoteObserved: boolean;
   minNetProfitPct: number;
   defaultCapitalIrt: number;
 }): string {
@@ -207,9 +211,10 @@ export function buildArbixStatusReport(params: {
     `پایش خودکار PAPER: ${paperAutomationActive ? "🟡 روشن (فقط شبیه‌سازی)" : "⚪️ خاموش"}`,
     `سپر توقف اضطراری: ${params.killSwitch ? "🔴 فعال (LOCKED)" : "🟢 عادی (READY)"}`,
     ``,
-    `تتر والکس: ${formatInt(params.wallexUsdtIrt)} ت (${params.wallexLatencyMs}ms)`,
-    `تتر نوبیتکس: ${formatInt(params.nobitexUsdtIrt)} ت (${params.nobitexLatencyMs}ms)`,
-    `سرمایه هر پله: ${formatInt(params.defaultCapitalIrt)} تومان | حداقل سود: +${params.minNetProfitPct}%`,
+    `${params.wallexStableQuoteObserved ? "قیمت مشاهده‌شده" : "قیمت برآوردی"} USDT/IRT والکس: ${formatInt(params.wallexUsdtIrt)} ت | پاسخ API: ${params.wallexLatencyMeasured ? `${params.wallexLatencyMs}ms` : "نامشخص"}`,
+    `${params.nobitexStableQuoteObserved ? "قیمت مشاهده‌شده" : "قیمت برآوردی"} USDT/IRT نوبیتکس: ${formatInt(params.nobitexUsdtIrt)} ت | پاسخ API: ${params.nobitexLatencyMeasured ? `${params.nobitexLatencyMs}ms` : "نامشخص"}`,
+    `تازگی زمان منبع تأیید نشده؛ عمق بازار مدل‌شده و LIVE قفل است.`,
+    `سرمایهٔ مبنای شبیه‌سازی: ${formatInt(params.defaultCapitalIrt)} تومان | حداقل سود فرضی: +${params.minNetProfitPct}%`,
   ].join("\n");
 }
 
