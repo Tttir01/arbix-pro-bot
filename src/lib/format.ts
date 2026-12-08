@@ -211,8 +211,8 @@ export function buildArbixStatusReport(params: {
     `پایش خودکار PAPER: ${paperAutomationActive ? "🟡 روشن (فقط شبیه‌سازی)" : "⚪️ خاموش"}`,
     `سپر توقف اضطراری: ${params.killSwitch ? "🔴 فعال (LOCKED)" : "🟢 عادی (READY)"}`,
     ``,
-    `${params.wallexStableQuoteObserved ? "قیمت مشاهده‌شده" : "قیمت برآوردی"} USDT/IRT والکس: ${formatInt(params.wallexUsdtIrt)} ت | پاسخ API: ${params.wallexLatencyMeasured ? `${params.wallexLatencyMs}ms` : "نامشخص"}`,
-    `${params.nobitexStableQuoteObserved ? "قیمت مشاهده‌شده" : "قیمت برآوردی"} USDT/IRT نوبیتکس: ${formatInt(params.nobitexUsdtIrt)} ت | پاسخ API: ${params.nobitexLatencyMeasured ? `${params.nobitexLatencyMs}ms` : "نامشخص"}`,
+    `${params.wallexStableQuoteObserved ? `تیکر مشاهده‌شدهٔ USDT/IRT والکس (زمان منبع تأییدنشده): ${formatInt(params.wallexUsdtIrt)} ت` : "نرخ مشاهده‌شدهٔ USDT/IRT والکس در دسترس نیست؛ مقدار مدل‌شده پنهان است"} | پاسخ API: ${params.wallexLatencyMeasured ? `${params.wallexLatencyMs}ms` : "نامشخص"}`,
+    `${params.nobitexStableQuoteObserved ? `تیکر مشاهده‌شدهٔ USDT/IRT نوبیتکس (زمان منبع تأییدنشده): ${formatInt(params.nobitexUsdtIrt)} ت` : "نرخ مشاهده‌شدهٔ USDT/IRT نوبیتکس در دسترس نیست؛ مقدار مدل‌شده پنهان است"} | پاسخ API: ${params.nobitexLatencyMeasured ? `${params.nobitexLatencyMs}ms` : "نامشخص"}`,
     `تازگی زمان منبع تأیید نشده؛ عمق بازار مدل‌شده و LIVE قفل است.`,
     `سرمایهٔ مبنای شبیه‌سازی: ${formatInt(params.defaultCapitalIrt)} تومان | حداقل سود فرضی: +${params.minNetProfitPct}%`,
   ].join("\n");

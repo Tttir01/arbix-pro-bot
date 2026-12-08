@@ -33,20 +33,21 @@ test("Telegram status distinguishes estimated prices from observed quotes and ma
     mode: "PAPER",
     autoExecute: true,
     killSwitch: false,
-    wallexUsdtIrt: 90_000,
-    nobitexUsdtIrt: 91_000,
-    wallexLatencyMs: 105,
+    wallexUsdtIrt: 298_902,
+    nobitexUsdtIrt: 89_838,
+    wallexLatencyMs: 707,
     nobitexLatencyMs: 95,
-    wallexLatencyMeasured: false,
-    nobitexLatencyMeasured: true,
-    wallexStableQuoteObserved: false,
-    nobitexStableQuoteObserved: true,
+    wallexLatencyMeasured: true,
+    nobitexLatencyMeasured: false,
+    wallexStableQuoteObserved: true,
+    nobitexStableQuoteObserved: false,
     minNetProfitPct: 0.25,
     defaultCapitalIrt: 100_000,
   });
 
-  assert.match(report, /قیمت برآوردی USDT\/IRT والکس/);
-  assert.match(report, /قیمت مشاهده‌شده USDT\/IRT نوبیتکس/);
+  assert.match(report, /تیکر مشاهده‌شدهٔ USDT\/IRT والکس .*298,902/);
+  assert.match(report, /نرخ مشاهده‌شدهٔ USDT\/IRT نوبیتکس در دسترس نیست؛ مقدار مدل‌شده پنهان است/);
+  assert.doesNotMatch(report, /89,838/);
   assert.match(report, /عمق بازار مدل‌شده و LIVE قفل است/);
   assert.match(report, /پایش خودکار PAPER/);
   assert.match(report, /نامشخص/);
