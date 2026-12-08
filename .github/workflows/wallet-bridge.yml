@@ -19,7 +19,9 @@ jobs:
     timeout-minutes: 2
     steps:
       - name: Authenticate with GitHub OIDC and sync read-only balances
+        shell: bash
         run: |
+          set -euo pipefail
           TOKEN_RESPONSE="$(curl --fail --silent --show-error \
             -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
             "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=arbix-pro-wallet-sync")"
@@ -29,7 +31,24 @@ jobs:
             exit 1
           fi
           echo "::add-mask::$OIDC_TOKEN"
-          curl --fail --silent --show-error --max-time 55 \
+
+          RESPONSE_FILE="$RUNNER_TEMP/arbix-wallet-sync-response.json"
+          if ! HTTP_STATUS="$(curl --silent --show-error --max-time 55 \
+            --output "$RESPONSE_FILE" --write-out '%{http_code}' \
             -X POST "https://arbix-pro-bot.onrender.com/api/bridge/sync" \
             -H "Authorization: Bearer $OIDC_TOKEN" \
-            -H "Accept: application/json"
+            -H "Accept: application/json")"; then
+            cat "$RESPONSE_FILE" 2>/dev/null || true
+            echo "::error::Wallet sync request failed before an HTTP response"
+            exit 1
+          fi
+
+          cat "$RESPONSE_FILE"
+          if [ "$HTTP_STATUS" -lt 200 ] || [ "$HTTP_STATUS" -ge 300 ]; then
+            echo "::error::Wallet sync endpoint returned HTTP $HTTP_STATUS"
+            exit 1
+          fi
+          if ! jq -e '.ok == true and (.errors | length == 0)' "$RESPONSE_FILE" >/dev/null; then
+            echo "::error::Wallet sync did not complete for every configured exchange"
+            exit 1
+          fi

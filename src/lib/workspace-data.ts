@@ -337,9 +337,14 @@ export async function loadArbixWorkspace(
     nobitexIrtFeePct: rawCfg.nobitexIrtFeePct,
     nobitexUsdtFeePct: rawCfg.nobitexUsdtFeePct,
     hasWallexApiKey: Boolean(resolvedCreds.wallexApiKey),
-    hasNobitexApiToken: Boolean(resolvedCreds.nobitexApiToken),
+    hasNobitexApiToken: Boolean(
+      resolvedCreds.nobitexApiToken ||
+      (resolvedCreds.nobitexApiKey && resolvedCreds.nobitexApiPrivateKey)
+    ),
     wallexApiKeyMasked: maskSecretToken(resolvedCreds.wallexApiKey),
-    nobitexApiTokenMasked: maskSecretToken(resolvedCreds.nobitexApiToken),
+    nobitexApiTokenMasked: maskSecretToken(
+      resolvedCreds.nobitexApiToken || resolvedCreds.nobitexApiKey
+    ),
     hasTelegramBotToken: Boolean(resolvedCreds.telegramBotToken),
     hasTelegramChatId: Boolean(resolvedCreds.telegramChatId),
     hasTelegramCredentials: Boolean(
