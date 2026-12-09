@@ -164,10 +164,25 @@ test("concurrent retries create one intent and one creation event", async () => 
   }
 });
 
-test("persisted intent and idempotency survive a database restart snapshot", async () => {
+test("ambiguous submission remains unresolved and non-resubmittable across restart", async () => {
   let { pglite, db } = await createTestDatabase();
   try {
     const created = await createOrderIntent(db, draft());
+    await recordEvent(db, {
+      orderIntentId: created.intent.id,
+      eventIdempotencyKey: "restart-submission-start-001",
+      eventType: "SUBMISSION_STARTED",
+      nextStatus: "SUBMITTING",
+    });
+    const timeoutEvent = {
+      orderIntentId: created.intent.id,
+      eventIdempotencyKey: "restart-timeout-event-001",
+      eventType: "SUBMISSION_TIMEOUT",
+      nextStatus: "UNKNOWN",
+      details: { errorCode: "TIMEOUT" },
+    };
+    await recordEvent(db, timeoutEvent);
+
     const snapshot = await pglite.dumpDataDir("none");
     await pglite.close();
 
@@ -178,13 +193,29 @@ test("persisted intent and idempotency survive a database restart snapshot", asy
     const retry = await createOrderIntent(db, draft());
     assert.equal(retry.created, false);
     assert.equal(retry.intent.id, created.intent.id);
-    assert.equal(retry.intent.status, "PREPARED");
+    assert.equal(retry.intent.status, "UNKNOWN");
+
+    const replay = await recordEvent(db, timeoutEvent);
+    assert.equal(replay.duplicate, true);
+    assert.equal(replay.intent.status, "UNKNOWN");
+
+    const [unresolved] = await listOrderIntentsForReconciliation(db);
+    assert.equal(unresolved.status, "UNKNOWN");
+    assert.equal(unresolved.automaticResubmissionAllowed, false);
+    assert.deepEqual(await auditOrderIntentJournal(db, created.intent.id), {
+      valid: true,
+      eventCount: 3,
+    });
 
     const events = await pglite.query(
       "SELECT event_type, to_status FROM live_order_events WHERE queue_id = $1 ORDER BY id",
       [created.intent.id],
     );
-    assert.deepEqual(events.rows, [{ event_type: "INTENT_CREATED", to_status: "PREPARED" }]);
+    assert.deepEqual(events.rows, [
+      { event_type: "INTENT_CREATED", to_status: "PREPARED" },
+      { event_type: "SUBMISSION_STARTED", to_status: "SUBMITTING" },
+      { event_type: "SUBMISSION_TIMEOUT", to_status: "UNKNOWN" },
+    ]);
   } finally {
     await pglite.close();
   }
@@ -245,6 +276,7 @@ test("reconciliation inventory is bounded, ordered, read-only, and excludes safe
       { id: uncertain.id, status: "UNKNOWN" },
       { id: partial.id, status: "PARTIALLY_FILLED" },
     ]);
+    assert.ok(inventory.every((intent) => intent.automaticResubmissionAllowed === false));
     assert.deepEqual(await listOrderIntentsForReconciliation(db, 1), [inventory[0]]);
     await assert.rejects(listOrderIntentsForReconciliation(db, 0), /limit must be/);
     await assert.rejects(listOrderIntentsForReconciliation(db, 201), /limit must be/);
