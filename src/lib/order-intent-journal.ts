@@ -238,6 +238,80 @@ export async function createOrderIntent(
   });
 }
 
+export type OrderIntentJournalAuditIssue =
+  | "MISSING_EVENT_HISTORY"
+  | "MISSING_REQUEST_FINGERPRINT"
+  | "BROKEN_EVENT_CHAIN"
+  | "CURRENT_STATUS_DIVERGENCE";
+
+/** Read-only structural check; this does not query or reconcile exchange state. */
+export async function auditOrderIntentJournal(
+  database: JournalDatabase,
+  orderIntentId: number,
+): Promise<{ valid: true; eventCount: number } | { valid: false; issue: OrderIntentJournalAuditIssue; eventCount: number }> {
+  if (!Number.isInteger(orderIntentId) || orderIntentId <= 0) {
+    throw new Error("orderIntentId must be a positive integer");
+  }
+
+  const [intent] = await database
+    .select({
+      id: liveOrderQueue.id,
+      clientRequestId: liveOrderQueue.clientRequestId,
+      requestHash: liveOrderQueue.requestHash,
+      status: liveOrderQueue.status,
+    })
+    .from(liveOrderQueue)
+    .where(eq(liveOrderQueue.id, orderIntentId))
+    .limit(1);
+  if (!intent) throw new Error("Order intent not found");
+
+  const events = await database
+    .select({
+      eventType: liveOrderEvents.eventType,
+      fromStatus: liveOrderEvents.fromStatus,
+      toStatus: liveOrderEvents.toStatus,
+    })
+    .from(liveOrderEvents)
+    .where(eq(liveOrderEvents.queueId, orderIntentId))
+    .orderBy(asc(liveOrderEvents.id));
+
+  if (events.length === 0) {
+    return { valid: false, issue: "MISSING_EVENT_HISTORY", eventCount: 0 };
+  }
+  if (
+    !intent.clientRequestId ||
+    !intent.requestHash ||
+    !/^[a-f0-9]{64}$/.test(intent.requestHash)
+  ) {
+    return { valid: false, issue: "MISSING_REQUEST_FINGERPRINT", eventCount: events.length };
+  }
+
+  if (
+    events[0].eventType !== "INTENT_CREATED" ||
+    events[0].fromStatus !== null ||
+    events[0].toStatus !== "PREPARED"
+  ) {
+    return { valid: false, issue: "BROKEN_EVENT_CHAIN", eventCount: events.length };
+  }
+
+  let previousStatus = "PREPARED" as OrderIntentStatus;
+  for (const event of events.slice(1)) {
+    const nextStatus = event.toStatus as OrderIntentStatus;
+    if (
+      event.fromStatus !== previousStatus ||
+      !transitions[previousStatus]?.includes(nextStatus)
+    ) {
+      return { valid: false, issue: "BROKEN_EVENT_CHAIN", eventCount: events.length };
+    }
+    previousStatus = nextStatus;
+  }
+
+  if (previousStatus !== intent.status) {
+    return { valid: false, issue: "CURRENT_STATUS_DIVERGENCE", eventCount: events.length };
+  }
+  return { valid: true, eventCount: events.length };
+}
+
 /**
  * Read-only recovery inventory. It never submits, retries, or changes an order.
  */
