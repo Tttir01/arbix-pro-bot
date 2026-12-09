@@ -28,6 +28,31 @@ export async function applyOrderJournalMigration(
     )
   `);
   await client.query(`
+    CREATE OR REPLACE FUNCTION live_order_events_reject_mutation()
+    RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+    BEGIN
+      RAISE EXCEPTION 'live_order_events is append-only';
+    END;
+    $$
+  `);
+  await client.query(`
+    DO $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_trigger
+        WHERE tgname = 'live_order_events_append_only_trg'
+          AND tgrelid = 'live_order_events'::regclass
+      ) THEN
+        CREATE TRIGGER live_order_events_append_only_trg
+        BEFORE UPDATE OR DELETE ON live_order_events
+        FOR EACH ROW EXECUTE FUNCTION live_order_events_reject_mutation();
+      END IF;
+    END;
+    $$
+  `);
+  await client.query(`
     CREATE INDEX IF NOT EXISTS live_order_events_queue_created_idx
     ON live_order_events (queue_id, created_at)
   `);
