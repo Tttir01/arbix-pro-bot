@@ -184,6 +184,8 @@ export interface ArbixScannerSnapshot {
   twoWayOpportunities: ArbixOpportunity[];
   heatmapRows: SpreadHeatmapRow[];
   marketMatrix: MarketComparisonRow[];
+  /** Indicative live IRT prices for portfolio valuation; independent of arbitrage eligibility. */
+  portfolioIrtPrices: Record<string, number>;
   stats: {
     totalScannedRoutes: number;
     suppressedOpportunityCount: number;
@@ -1292,6 +1294,19 @@ export async function computeArbixSnapshot(
   // Sort pinned coins first in heatmap
   heatmapRows.sort((a, b) => Number(b.isPinned) - Number(a.isPinned));
 
+  const portfolioIrtPrices: Record<string, number> = {};
+  for (const coin of ARBIX_COINS) {
+    const bids = [
+      books.wallex.coinIrt[coin.symbol]?.bid,
+      books.nobitex.coinIrt[coin.symbol]?.bid,
+    ].filter((price): price is number => Number.isFinite(price) && price > 0);
+    if (bids.length > 0) {
+      portfolioIrtPrices[coin.symbol] = Math.round(
+        bids.reduce((sum, price) => sum + price, 0) / bids.length
+      );
+    }
+  }
+
   return {
     timestamp: new Date().toISOString(),
     feedLatencyMs: feed.latencyMs,
@@ -1303,6 +1318,7 @@ export async function computeArbixSnapshot(
     twoWayOpportunities,
     heatmapRows,
     marketMatrix,
+    portfolioIrtPrices,
     stats: {
       totalScannedRoutes,
       suppressedOpportunityCount,
