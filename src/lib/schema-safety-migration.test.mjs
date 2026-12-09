@@ -66,6 +66,9 @@ test("full schema initialization is idempotent and keeps LIVE fail-closed", asyn
       "DELETE FROM live_order_events WHERE queue_id = $1",
       [journalId],
     ), /append-only/);
+    await assert.rejects(database.query(
+      "TRUNCATE TABLE live_order_events",
+    ), /append-only/);
 
     await database.exec(`
       INSERT INTO arbix_config (trading_mode, auto_execute_enabled)

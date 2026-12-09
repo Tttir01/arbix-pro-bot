@@ -49,6 +49,15 @@ export async function applyOrderJournalMigration(
         BEFORE UPDATE OR DELETE ON live_order_events
         FOR EACH ROW EXECUTE FUNCTION live_order_events_reject_mutation();
       END IF;
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_trigger
+        WHERE tgname = 'live_order_events_no_truncate_trg'
+          AND tgrelid = 'live_order_events'::regclass
+      ) THEN
+        CREATE TRIGGER live_order_events_no_truncate_trg
+        BEFORE TRUNCATE ON live_order_events
+        FOR EACH STATEMENT EXECUTE FUNCTION live_order_events_reject_mutation();
+      END IF;
     END;
     $$
   `);
