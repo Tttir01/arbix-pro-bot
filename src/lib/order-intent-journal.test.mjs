@@ -1,0 +1,324 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { PGlite } from "@electric-sql/pglite";
+import { drizzle } from "drizzle-orm/pglite";
+
+const { initializeAppSchema } = await import("./schema-initializer.ts");
+const schema = await import("../db/schema.ts");
+const {
+  appendOrderIntentEvent,
+  createOrderIntent,
+  listOrderIntentsForReconciliation,
+  OrderIdempotencyConflictError,
+  OrderIntentTransitionError,
+} = await import("./order-intent-journal.ts");
+
+const draft = () => ({
+  clientRequestId: "paper-test-request-0001",
+  strategyType: "triangular_wallex",
+  strategyLabel: "PAPER test only",
+  path: "IRT -> BTC -> IRT",
+  coin: "BTC",
+  capitalIrt: 100_000,
+  expectedNetProfitIrt: 250,
+  legs: [
+    { step: 1, exchange: "wallex", pair: "BTCIRT", side: "BUY", price: 1_000 },
+    { step: 2, exchange: "wallex", pair: "BTCIRT", side: "SELL", price: 1_002.5 },
+  ],
+});
+
+async function createTestDatabase() {
+  const pglite = new PGlite();
+  await initializeAppSchema({ query: (statement) => pglite.exec(statement) });
+  return { pglite, db: drizzle(pglite, { schema }) };
+}
+
+test("order journal is idempotent and binds one request ID to one canonical payload", async () => {
+  const { pglite, db } = await createTestDatabase();
+  try {
+    const first = await createOrderIntent(db, draft());
+    const retry = await createOrderIntent(db, draft());
+
+    assert.equal(first.created, true);
+    assert.equal(retry.created, false);
+    assert.equal(first.intent.id, retry.intent.id);
+    assert.equal(first.intent.status, "PREPARED");
+
+    const changed = draft();
+    changed.capitalIrt += 1;
+    await assert.rejects(
+      createOrderIntent(db, changed),
+      OrderIdempotencyConflictError,
+    );
+
+    const events = await pglite.query(
+      "SELECT event_type, to_status FROM live_order_events WHERE queue_id = $1 ORDER BY id",
+      [first.intent.id],
+    );
+    assert.deepEqual(events.rows, [{ event_type: "INTENT_CREATED", to_status: "PREPARED" }]);
+  } finally {
+    await pglite.close();
+  }
+});
+
+test("concurrent retries create one intent and one creation event", async () => {
+  const { pglite, db } = await createTestDatabase();
+  try {
+    const [first, second] = await Promise.all([
+      createOrderIntent(db, draft()),
+      createOrderIntent(db, draft()),
+    ]);
+
+    assert.deepEqual([first.created, second.created].sort(), [false, true]);
+    assert.equal(first.intent.id, second.intent.id);
+
+    const counts = await pglite.query(`
+      SELECT
+        (SELECT COUNT(*)::int FROM live_order_queue WHERE client_request_id = $1) AS intents,
+        (SELECT COUNT(*)::int FROM live_order_events WHERE queue_id = (
+          SELECT id FROM live_order_queue WHERE client_request_id = $1
+        )) AS events
+    `, [draft().clientRequestId]);
+    assert.deepEqual(counts.rows[0], { intents: 1, events: 1 });
+  } finally {
+    await pglite.close();
+  }
+});
+
+test("persisted intent and idempotency survive a database restart snapshot", async () => {
+  let { pglite, db } = await createTestDatabase();
+  try {
+    const created = await createOrderIntent(db, draft());
+    const snapshot = await pglite.dumpDataDir("none");
+    await pglite.close();
+
+    pglite = new PGlite({ loadDataDir: snapshot });
+    await pglite.waitReady;
+    db = drizzle(pglite, { schema });
+
+    const retry = await createOrderIntent(db, draft());
+    assert.equal(retry.created, false);
+    assert.equal(retry.intent.id, created.intent.id);
+    assert.equal(retry.intent.status, "PREPARED");
+
+    const events = await pglite.query(
+      "SELECT event_type, to_status FROM live_order_events WHERE queue_id = $1 ORDER BY id",
+      [created.intent.id],
+    );
+    assert.deepEqual(events.rows, [{ event_type: "INTENT_CREATED", to_status: "PREPARED" }]);
+  } finally {
+    await pglite.close();
+  }
+});
+
+test("reconciliation inventory is bounded, ordered, read-only, and excludes safe or terminal intents", async () => {
+  const { pglite, db } = await createTestDatabase();
+  try {
+    const uncertainDraft = draft();
+    uncertainDraft.clientRequestId = "reconcile-uncertain-0001";
+    const { intent: uncertain } = await createOrderIntent(db, uncertainDraft);
+    await appendOrderIntentEvent(db, {
+      orderIntentId: uncertain.id,
+      eventType: "SUBMIT_STARTED",
+      nextStatus: "SUBMITTING",
+    });
+    await appendOrderIntentEvent(db, {
+      orderIntentId: uncertain.id,
+      eventType: "OUTCOME_UNKNOWN",
+      nextStatus: "UNKNOWN",
+    });
+
+    const partialDraft = draft();
+    partialDraft.clientRequestId = "reconcile-partial-0001";
+    const { intent: partial } = await createOrderIntent(db, partialDraft);
+    for (const nextStatus of ["SUBMITTING", "SUBMITTED", "PARTIALLY_FILLED"]) {
+      await appendOrderIntentEvent(db, {
+        orderIntentId: partial.id,
+        eventType: `STATE_${nextStatus}`,
+        nextStatus,
+      });
+    }
+
+    const terminalDraft = draft();
+    terminalDraft.clientRequestId = "reconcile-terminal-0001";
+    const { intent: terminal } = await createOrderIntent(db, terminalDraft);
+    await appendOrderIntentEvent(db, {
+      orderIntentId: terminal.id,
+      eventType: "CANCEL_BEFORE_SUBMIT",
+      nextStatus: "CANCELLED",
+    });
+
+    const preparedDraft = draft();
+    preparedDraft.clientRequestId = "reconcile-prepared-0001";
+    const { intent: prepared } = await createOrderIntent(db, preparedDraft);
+
+    await pglite.query(
+      "UPDATE live_order_queue SET updated_at = $1 WHERE id = $2",
+      ["2026-01-01T00:00:00Z", uncertain.id],
+    );
+    await pglite.query(
+      "UPDATE live_order_queue SET updated_at = $1 WHERE id = $2",
+      ["2026-01-02T00:00:00Z", partial.id],
+    );
+
+    const inventory = await listOrderIntentsForReconciliation(db);
+    assert.deepEqual(inventory.map(({ id, status }) => ({ id, status })), [
+      { id: uncertain.id, status: "UNKNOWN" },
+      { id: partial.id, status: "PARTIALLY_FILLED" },
+    ]);
+    assert.deepEqual(await listOrderIntentsForReconciliation(db, 1), [inventory[0]]);
+    await assert.rejects(listOrderIntentsForReconciliation(db, 0), /limit must be/);
+    await assert.rejects(listOrderIntentsForReconciliation(db, 201), /limit must be/);
+
+    const unchanged = await pglite.query(
+      "SELECT id, status FROM live_order_queue WHERE id = ANY($1::int[]) ORDER BY id",
+      [[uncertain.id, partial.id, terminal.id, prepared.id]],
+    );
+    assert.deepEqual(unchanged.rows.map(({ id, status }) => ({ id, status })), [
+      { id: uncertain.id, status: "UNKNOWN" },
+      { id: partial.id, status: "PARTIALLY_FILLED" },
+      { id: terminal.id, status: "CANCELLED" },
+      { id: prepared.id, status: "PREPARED" },
+    ]);
+  } finally {
+    await pglite.close();
+  }
+});
+
+test("event persistence failure rolls back the matching status update", async () => {
+  const { pglite, db } = await createTestDatabase();
+  try {
+    const { intent } = await createOrderIntent(db, draft());
+    await pglite.exec(`
+      ALTER TABLE live_order_events
+      ADD CONSTRAINT reject_test_event CHECK (event_type <> 'FORCED_FAILURE')
+    `);
+
+    await assert.rejects(appendOrderIntentEvent(db, {
+      orderIntentId: intent.id,
+      eventType: "FORCED_FAILURE",
+      nextStatus: "SUBMITTING",
+    }));
+
+    const current = await pglite.query(
+      "SELECT status FROM live_order_queue WHERE id = $1",
+      [intent.id],
+    );
+    const events = await pglite.query(
+      "SELECT event_type, to_status FROM live_order_events WHERE queue_id = $1 ORDER BY id",
+      [intent.id],
+    );
+    assert.equal(current.rows[0].status, "PREPARED");
+    assert.deepEqual(events.rows, [{ event_type: "INTENT_CREATED", to_status: "PREPARED" }]);
+  } finally {
+    await pglite.close();
+  }
+});
+
+test("order journal records valid lifecycle transitions atomically and rejects terminal re-entry", async () => {
+  const { pglite, db } = await createTestDatabase();
+  try {
+    const { intent } = await createOrderIntent(db, draft());
+    for (const nextStatus of ["SUBMITTING", "SUBMITTED", "PARTIALLY_FILLED", "FILLED"]) {
+      await appendOrderIntentEvent(db, {
+        orderIntentId: intent.id,
+        eventType: `STATE_${nextStatus}`,
+        nextStatus,
+        details: {
+          exchange: "wallex",
+          exchangeOrderId: "order-123",
+          errorCode: "raw error text is not a code",
+          authorization: "must-not-be-persisted",
+        },
+      });
+    }
+
+    await assert.rejects(
+      appendOrderIntentEvent(db, {
+        orderIntentId: intent.id,
+        eventType: "TRY_REOPEN",
+        nextStatus: "SUBMITTED",
+      }),
+      OrderIntentTransitionError,
+    );
+
+    const current = await pglite.query(
+      "SELECT status FROM live_order_queue WHERE id = $1",
+      [intent.id],
+    );
+    assert.equal(current.rows[0].status, "FILLED");
+
+    const events = await pglite.query(
+      "SELECT to_status, details_json FROM live_order_events WHERE queue_id = $1 ORDER BY id",
+      [intent.id],
+    );
+    assert.equal(events.rows.length, 5);
+    assert.deepEqual(events.rows.at(-1), {
+      to_status: "FILLED",
+      details_json: JSON.stringify({ exchange: "wallex", exchangeOrderId: "order-123" }),
+    });
+  } finally {
+    await pglite.close();
+  }
+});
+
+test("concurrent lifecycle transitions remain serialized and event history stays contiguous", async () => {
+  const { pglite, db } = await createTestDatabase();
+  try {
+    const { intent } = await createOrderIntent(db, draft());
+    for (const nextStatus of ["SUBMITTING", "SUBMITTED"]) {
+      await appendOrderIntentEvent(db, {
+        orderIntentId: intent.id,
+        eventType: `STATE_${nextStatus}`,
+        nextStatus,
+      });
+    }
+
+    const attempts = await Promise.allSettled([
+      appendOrderIntentEvent(db, {
+        orderIntentId: intent.id,
+        eventType: "CANCEL_REQUESTED",
+        nextStatus: "CANCEL_REQUESTED",
+      }),
+      appendOrderIntentEvent(db, {
+        orderIntentId: intent.id,
+        eventType: "FILL_CONFIRMED",
+        nextStatus: "FILLED",
+      }),
+    ]);
+    assert.ok(attempts.some((result) => result.status === "fulfilled"));
+    assert.ok(attempts.every((result) =>
+      result.status === "fulfilled" || result.reason instanceof OrderIntentTransitionError,
+    ));
+
+    const events = await pglite.query(
+      "SELECT from_status, to_status FROM live_order_events WHERE queue_id = $1 ORDER BY id",
+      [intent.id],
+    );
+    assert.equal(events.rows.at(-1).to_status, "FILLED");
+    for (let index = 1; index < events.rows.length; index += 1) {
+      assert.equal(events.rows[index].from_status, events.rows[index - 1].to_status);
+    }
+
+    const current = await pglite.query(
+      "SELECT status FROM live_order_queue WHERE id = $1",
+      [intent.id],
+    );
+    assert.equal(current.rows[0].status, events.rows.at(-1).to_status);
+  } finally {
+    await pglite.close();
+  }
+});
+
+test("invalid intents fail before persistence", async () => {
+  const { pglite, db } = await createTestDatabase();
+  try {
+    const invalid = draft();
+    invalid.legs[0].price = Number.NaN;
+    await assert.rejects(createOrderIntent(db, invalid), /positive and finite/);
+    const rows = await pglite.query("SELECT COUNT(*)::int AS count FROM live_order_queue");
+    assert.equal(rows.rows[0].count, 0);
+  } finally {
+    await pglite.close();
+  }
+});

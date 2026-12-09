@@ -18,10 +18,57 @@ test("full schema initialization is idempotent and keeps LIVE fail-closed", asyn
         AND table_name IN (
           'arbix_config', 'exchange_balances', 'arbix_executions',
           'telegram_messages', 'rebalance_transfers', 'arbix_coin_rules',
-          'live_order_queue'
+          'live_order_queue', 'live_order_events'
         )
     `);
-    assert.equal(tables.rows[0].count, 7);
+    assert.equal(tables.rows[0].count, 8);
+
+    const journalColumns = await database.query(`
+      SELECT column_name
+      FROM information_schema.columns
+      WHERE table_name = 'live_order_queue'
+        AND column_name IN ('client_request_id', 'request_hash', 'updated_at')
+      ORDER BY column_name
+    `);
+    assert.deepEqual(journalColumns.rows.map((row) => row.column_name), [
+      "client_request_id",
+      "request_hash",
+      "updated_at",
+    ]);
+
+    const journalInsert = await database.query(`
+      INSERT INTO live_order_queue (
+        client_request_id, request_hash, strategy_type, strategy_label,
+        path, coin, capital_irt, expected_net_profit_irt, legs_json, status
+      ) VALUES ($1, $2, 'test', 'test', 'A -> B', 'BTC', 1000, 1, '[]', 'PREPARED')
+      RETURNING id
+    `, ["idempotency-test-001", "a".repeat(64)]);
+    const journalId = journalInsert.rows[0].id;
+    await database.query(`
+      INSERT INTO live_order_events (queue_id, event_type, to_status)
+      VALUES ($1, 'INTENT_CREATED', 'PREPARED')
+    `, [journalId]);
+    await assert.rejects(database.query(`
+      INSERT INTO live_order_queue (
+        client_request_id, request_hash, strategy_type, strategy_label,
+        path, coin, capital_irt, expected_net_profit_irt, legs_json
+      ) VALUES ($1, $2, 'test', 'test', 'A -> B', 'BTC', 1000, 1, '[]')
+    `, ["idempotency-test-001", "b".repeat(64)]));
+    await assert.rejects(database.query(
+      "DELETE FROM live_order_queue WHERE id = $1",
+      [journalId],
+    ));
+    await assert.rejects(database.query(
+      "UPDATE live_order_events SET details_json = '{}' WHERE queue_id = $1",
+      [journalId],
+    ), /append-only/);
+    await assert.rejects(database.query(
+      "DELETE FROM live_order_events WHERE queue_id = $1",
+      [journalId],
+    ), /append-only/);
+    await assert.rejects(database.query(
+      "TRUNCATE TABLE live_order_events",
+    ), /append-only/);
 
     await database.exec(`
       INSERT INTO arbix_config (trading_mode, auto_execute_enabled)

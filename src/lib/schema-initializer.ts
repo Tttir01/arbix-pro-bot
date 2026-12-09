@@ -1,4 +1,5 @@
 import { applyLiveSafetyMigration, type SchemaMigrationQueryClient } from "./schema-safety-migration.ts";
+import { applyOrderJournalMigration } from "./schema-order-journal-migration.ts";
 
 /** Creates missing application tables, then applies the fail-closed safety migration. */
 export async function initializeAppSchema(
@@ -127,10 +128,14 @@ export async function initializeAppSchema(
       status TEXT NOT NULL DEFAULT 'PENDING_BRIDGE',
       exchange_order_ids_json TEXT DEFAULT '[]',
       error_message TEXT,
+      client_request_id TEXT,
+      request_hash TEXT,
       created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
       completed_at TIMESTAMP
     );
 
   `);
+  await applyOrderJournalMigration(client);
   await applyLiveSafetyMigration(client);
 }

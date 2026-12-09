@@ -6,6 +6,8 @@ import {
   integer,
   boolean,
   timestamp,
+  uniqueIndex,
+  index,
 } from "drizzle-orm/pg-core";
 
 export const arbixConfig = pgTable("arbix_config", {
@@ -160,9 +162,30 @@ export const liveOrderQueue = pgTable("live_order_queue", {
   status: text("status").notNull().default("PENDING_BRIDGE"), // "PENDING_BRIDGE" | "FILLED_ON_EXCHANGE" | "FAILED_ON_EXCHANGE" | "EXPIRED"
   exchangeOrderIdsJson: text("exchange_order_ids_json").default("[]"),
   errorMessage: text("error_message"),
+  clientRequestId: text("client_request_id"),
+  requestHash: text("request_hash"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
   completedAt: timestamp("completed_at"),
-});
+}, (table) => ({
+  clientRequestIdUnique: uniqueIndex("live_order_queue_client_request_id_uq")
+    .on(table.clientRequestId),
+}));
+
+export const liveOrderEvents = pgTable("live_order_events", {
+  id: serial("id").primaryKey(),
+  queueId: integer("queue_id")
+    .notNull()
+    .references(() => liveOrderQueue.id, { onDelete: "restrict" }),
+  eventType: text("event_type").notNull(),
+  fromStatus: text("from_status"),
+  toStatus: text("to_status").notNull(),
+  detailsJson: text("details_json").notNull().default("{}"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => ({
+  queueCreatedIdx: index("live_order_events_queue_created_idx")
+    .on(table.queueId, table.createdAt),
+}));
 
 export type ArbixConfigRow = typeof arbixConfig.$inferSelect;
 export type ExchangeBalanceRow = typeof exchangeBalances.$inferSelect;
@@ -171,3 +194,4 @@ export type TelegramMessageRow = typeof telegramMessages.$inferSelect;
 export type RebalanceTransferRow = typeof rebalanceTransfers.$inferSelect;
 export type ArbixCoinRuleRow = typeof arbixCoinRules.$inferSelect;
 export type LiveOrderQueueRow = typeof liveOrderQueue.$inferSelect;
+export type LiveOrderEventRow = typeof liveOrderEvents.$inferSelect;
