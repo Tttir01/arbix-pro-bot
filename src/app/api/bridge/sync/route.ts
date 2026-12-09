@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createPublicKey, verify as verifySignature } from "crypto";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { arbixConfig, exchangeBalances } from "@/db/schema";
 import { ensureArbixSeeded } from "@/lib/seed";
