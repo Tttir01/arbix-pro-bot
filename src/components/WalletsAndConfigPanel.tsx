@@ -268,7 +268,7 @@ export function WalletsAndConfigPanel({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={walletBusy}
+              disabled={true}
               onClick={() => handleWalletAction("rebalance_50_50")}
               className="flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-bold text-sky-300 transition hover:bg-sky-500/20 disabled:opacity-50"
             >
@@ -277,7 +277,7 @@ export function WalletsAndConfigPanel({
             </button>
             <button
               type="button"
-              disabled={walletBusy}
+              disabled={true}
               onClick={() => handleWalletAction("topup_paper")}
               className="flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs font-bold text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-50"
             >
@@ -347,6 +347,7 @@ export function WalletsAndConfigPanel({
                           />
                           <button
                             type="button"
+                            disabled={true}
                             onClick={() => handleSaveSingleBalance(wRow.id)}
                             className="rounded bg-emerald-500 px-2 py-1 text-[10px] font-bold text-slate-950"
                           >
@@ -385,6 +386,7 @@ export function WalletsAndConfigPanel({
                           />
                           <button
                             type="button"
+                            disabled={true}
                             onClick={() => handleSaveSingleBalance(nRow.id)}
                             className="rounded bg-emerald-500 px-2 py-1 text-[10px] font-bold text-slate-950"
                           >
