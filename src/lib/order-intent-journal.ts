@@ -1,0 +1,287 @@
+import { createHash } from "node:crypto";
+import { eq } from "drizzle-orm";
+import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import * as schema from "@/db/schema";
+import { liveOrderEvents, liveOrderQueue } from "@/db/schema";
+import type { LiveLegInput } from "./exchange-clients";
+
+type JournalDatabase = NodePgDatabase<typeof schema>;
+
+export type OrderIntentStatus =
+  | "PREPARED"
+  | "SUBMITTING"
+  | "SUBMITTED"
+  | "PARTIALLY_FILLED"
+  | "FILLED"
+  | "CANCEL_REQUESTED"
+  | "CANCELLED"
+  | "FAILED"
+  | "UNKNOWN";
+
+export interface OrderIntentDraft {
+  clientRequestId: string;
+  strategyType: string;
+  strategyLabel: string;
+  path: string;
+  coin: string;
+  capitalIrt: number;
+  expectedNetProfitIrt: number;
+  legs: LiveLegInput[];
+}
+
+export interface OrderEventDetails {
+  exchange?: "wallex" | "nobitex";
+  clientOrderId?: string;
+  exchangeOrderId?: string;
+  errorCode?: string;
+  filledAmount?: number;
+  remainingAmount?: number;
+}
+
+const transitions: Record<OrderIntentStatus, readonly OrderIntentStatus[]> = {
+  PREPARED: ["SUBMITTING", "CANCELLED", "FAILED"],
+  SUBMITTING: ["SUBMITTED", "PARTIALLY_FILLED", "FILLED", "FAILED", "UNKNOWN"],
+  SUBMITTED: ["PARTIALLY_FILLED", "FILLED", "CANCEL_REQUESTED", "FAILED", "UNKNOWN"],
+  PARTIALLY_FILLED: ["PARTIALLY_FILLED", "FILLED", "CANCEL_REQUESTED", "UNKNOWN"],
+  CANCEL_REQUESTED: ["CANCELLED", "PARTIALLY_FILLED", "FILLED", "UNKNOWN"],
+  UNKNOWN: ["SUBMITTED", "PARTIALLY_FILLED", "FILLED", "CANCELLED", "FAILED"],
+  FILLED: [],
+  CANCELLED: [],
+  FAILED: [],
+};
+
+const terminalStatuses = new Set<OrderIntentStatus>(["FILLED", "CANCELLED", "FAILED"]);
+const safeDetailKeys = new Set([
+  "exchange",
+  "clientOrderId",
+  "exchangeOrderId",
+  "errorCode",
+  "filledAmount",
+  "remainingAmount",
+]);
+
+export class OrderIdempotencyConflictError extends Error {
+  readonly code = "ORDER_IDEMPOTENCY_CONFLICT";
+
+  constructor() {
+    super("This clientRequestId was already used for a different order intent");
+    this.name = "OrderIdempotencyConflictError";
+  }
+}
+
+export class OrderIntentTransitionError extends Error {
+  readonly code = "ORDER_INTENT_INVALID_TRANSITION";
+
+  constructor(from: string, to: string) {
+    super(`Order intent cannot transition from ${from} to ${to}`);
+    this.name = "OrderIntentTransitionError";
+  }
+}
+
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([key, child]) => [key, canonicalize(child)]),
+    );
+  }
+  return value;
+}
+
+function boundedText(value: string, name: string, maxLength: number): string {
+  const normalized = value.trim();
+  if (!normalized || normalized.length > maxLength) {
+    throw new Error(`${name} is missing or exceeds its allowed length`);
+  }
+  return normalized;
+}
+
+function normalizeDraft(draft: OrderIntentDraft): OrderIntentDraft {
+  const clientRequestId = boundedText(draft.clientRequestId, "clientRequestId", 128);
+  if (!/^[A-Za-z0-9._:-]{8,128}$/.test(clientRequestId)) {
+    throw new Error("clientRequestId must use 8-128 safe identifier characters");
+  }
+  if (!Number.isFinite(draft.capitalIrt) || draft.capitalIrt <= 0) {
+    throw new Error("capitalIrt must be a positive finite number");
+  }
+  if (!Number.isFinite(draft.expectedNetProfitIrt)) {
+    throw new Error("expectedNetProfitIrt must be finite");
+  }
+  if (!Array.isArray(draft.legs) || draft.legs.length < 1 || draft.legs.length > 12) {
+    throw new Error("Order intent must contain between 1 and 12 legs");
+  }
+
+  const seenSteps = new Set<number>();
+  const legs = draft.legs.map((leg) => {
+    if (!Number.isInteger(leg.step) || leg.step < 1 || seenSteps.has(leg.step)) {
+      throw new Error("Order leg steps must be unique positive integers");
+    }
+    seenSteps.add(leg.step);
+    if (leg.exchange !== "wallex" && leg.exchange !== "nobitex") {
+      throw new Error("Unsupported exchange in order leg");
+    }
+    if (leg.side !== "BUY" && leg.side !== "SELL") {
+      throw new Error("Unsupported order side");
+    }
+    if (!/^[A-Za-z0-9._/-]{2,40}$/.test(leg.pair)) {
+      throw new Error("Invalid market pair in order leg");
+    }
+    if (!Number.isFinite(leg.price) || leg.price <= 0) {
+      throw new Error("Order leg price must be positive and finite");
+    }
+    return {
+      step: leg.step,
+      exchange: leg.exchange,
+      pair: leg.pair.toUpperCase(),
+      side: leg.side,
+      price: leg.price,
+    };
+  });
+
+  return {
+    clientRequestId,
+    strategyType: boundedText(draft.strategyType, "strategyType", 80),
+    strategyLabel: boundedText(draft.strategyLabel, "strategyLabel", 160),
+    path: boundedText(draft.path, "path", 500),
+    coin: boundedText(draft.coin, "coin", 20).toUpperCase(),
+    capitalIrt: draft.capitalIrt,
+    expectedNetProfitIrt: draft.expectedNetProfitIrt,
+    legs,
+  };
+}
+
+function hashDraft(draft: OrderIntentDraft): string {
+  return createHash("sha256")
+    .update(JSON.stringify(canonicalize(draft)))
+    .digest("hex");
+}
+
+function sanitizeEventDetails(details: OrderEventDetails = {}): string {
+  const safe: OrderEventDetails = {};
+  for (const [key, value] of Object.entries(details)) {
+    if (!safeDetailKeys.has(key)) continue;
+    if (key === "exchange") {
+      if (value === "wallex" || value === "nobitex") safe.exchange = value;
+    } else if (key === "clientOrderId" || key === "exchangeOrderId") {
+      if (typeof value === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(value)) {
+        safe[key] = value;
+      }
+    } else if (key === "errorCode") {
+      if (typeof value === "string" && /^[A-Z0-9_:-]{1,80}$/.test(value)) {
+        safe.errorCode = value;
+      }
+    } else if (key === "filledAmount" || key === "remainingAmount") {
+      if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+        safe[key] = value;
+      }
+    }
+  }
+  return JSON.stringify(safe);
+}
+
+export async function createOrderIntent(
+  database: JournalDatabase,
+  untrustedDraft: OrderIntentDraft,
+) {
+  const draft = normalizeDraft(untrustedDraft);
+  const requestHash = hashDraft(draft);
+
+  return database.transaction(async (tx) => {
+    const [created] = await tx
+      .insert(liveOrderQueue)
+      .values({
+        strategyType: draft.strategyType,
+        strategyLabel: draft.strategyLabel,
+        path: draft.path,
+        coin: draft.coin,
+        capitalIrt: draft.capitalIrt,
+        expectedNetProfitIrt: draft.expectedNetProfitIrt,
+        legsJson: JSON.stringify(draft.legs),
+        status: "PREPARED",
+        clientRequestId: draft.clientRequestId,
+        requestHash,
+        updatedAt: new Date(),
+      })
+      .onConflictDoNothing({ target: liveOrderQueue.clientRequestId })
+      .returning();
+
+    if (created) {
+      await tx.insert(liveOrderEvents).values({
+        queueId: created.id,
+        eventType: "INTENT_CREATED",
+        fromStatus: null,
+        toStatus: "PREPARED",
+        detailsJson: "{}",
+      });
+      return { created: true, intent: created };
+    }
+
+    const [existing] = await tx
+      .select()
+      .from(liveOrderQueue)
+      .where(eq(liveOrderQueue.clientRequestId, draft.clientRequestId))
+      .for("update")
+      .limit(1);
+    if (!existing) throw new Error("Idempotent order intent could not be recovered");
+    if (existing.requestHash !== requestHash) throw new OrderIdempotencyConflictError();
+    return { created: false, intent: existing };
+  });
+}
+
+export async function appendOrderIntentEvent(
+  database: JournalDatabase,
+  input: {
+    orderIntentId: number;
+    eventType: string;
+    nextStatus: OrderIntentStatus;
+    details?: OrderEventDetails;
+  },
+) {
+  const eventType = boundedText(input.eventType, "eventType", 80);
+  if (!/^[A-Z][A-Z0-9_:-]*$/.test(eventType)) {
+    throw new Error("eventType must be a safe uppercase event identifier");
+  }
+  if (!Number.isInteger(input.orderIntentId) || input.orderIntentId <= 0) {
+    throw new Error("orderIntentId must be a positive integer");
+  }
+  const detailsJson = sanitizeEventDetails(input.details);
+
+  return database.transaction(async (tx) => {
+    const [current] = await tx
+      .select({ id: liveOrderQueue.id, status: liveOrderQueue.status })
+      .from(liveOrderQueue)
+      .where(eq(liveOrderQueue.id, input.orderIntentId))
+      .for("update")
+      .limit(1);
+    if (!current) throw new Error("Order intent not found");
+
+    const currentStatus = current.status as OrderIntentStatus;
+    if (!transitions[currentStatus]?.includes(input.nextStatus)) {
+      throw new OrderIntentTransitionError(current.status, input.nextStatus);
+    }
+
+    const now = new Date();
+    const [updated] = await tx
+      .update(liveOrderQueue)
+      .set({
+        status: input.nextStatus,
+        updatedAt: now,
+        completedAt: terminalStatuses.has(input.nextStatus) ? now : null,
+      })
+      .where(eq(liveOrderQueue.id, input.orderIntentId))
+      .returning();
+
+    const [event] = await tx.insert(liveOrderEvents).values({
+      queueId: input.orderIntentId,
+      eventType,
+      fromStatus: current.status,
+      toStatus: input.nextStatus,
+      detailsJson,
+      createdAt: now,
+    }).returning();
+
+    return { intent: updated, event };
+  });
+}
