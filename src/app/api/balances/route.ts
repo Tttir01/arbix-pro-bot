@@ -12,6 +12,13 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const action = String(body.action || "");
 
+    // exchangeBalances now holds the latest read-only exchange snapshot.
+    // Never let PAPER wallet controls overwrite real exchange data.
+    return NextResponse.json(
+      { ok: false, error: "موجودی صرافی‌ها فقط از مسیر همگام‌سازی read-only به‌روزرسانی می‌شود." },
+      { status: 403 }
+    );
+
     if (action === "rebalance_50_50") {
       const all = await db.select().from(exchangeBalances);
       const byAsset: Record<string, number> = {};
