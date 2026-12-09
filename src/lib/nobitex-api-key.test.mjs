@@ -22,6 +22,7 @@ test("Nobitex API-key headers sign timestamp, uppercase method, path/query, and 
   });
 
   assert.equal(headers["Nobitex-Timestamp"], String(timestamp));
+  assert.match(headers["Nobitex-Signature"], /^[A-Za-z0-9_-]+$/);
   assert.equal(headers["Nobitex-Key"], Buffer.from(publicJwk.x, "base64url").toString("base64"));
 
   const publicKeyObject = createPublicKey({
@@ -34,7 +35,7 @@ test("Nobitex API-key headers sign timestamp, uppercase method, path/query, and 
       null,
       Buffer.from(signedMessage, "utf8"),
       publicKeyObject,
-      Buffer.from(headers["Nobitex-Signature"], "base64"),
+      Buffer.from(headers["Nobitex-Signature"], "base64url"),
     ),
     true,
   );
