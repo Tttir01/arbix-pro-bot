@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { arbixConfig, exchangeBalances } from "@/db/schema";
 import { ensureArbixSeeded } from "@/lib/seed";
 import { resolveEffectiveCredentials } from "@/lib/vault";
+import { createNobitexApiKeyHeaders } from "@/lib/nobitex-api-key";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -83,16 +84,47 @@ async function readWallex(apiKey: string): Promise<Balance[]> {
   })).filter(validBalance);
 }
 
-async function readNobitex(apiToken: string): Promise<Balance[]> {
-  const response = await fetch("https://apiv2.nobitex.ir/users/wallets/list", {
+type NobitexCredentials = {
+  nobitexApiToken: string;
+  nobitexApiKey: string;
+  nobitexApiPrivateKey: string;
+};
+
+async function readNobitex(credentials: NobitexCredentials): Promise<Balance[]> {
+  const path = "/users/wallets/list";
+  const hasApiKeyConfig = Boolean(credentials.nobitexApiKey || credentials.nobitexApiPrivateKey);
+  const headers: Record<string, string> = { Accept: "application/json" };
+
+  if (hasApiKeyConfig) {
+    if (!credentials.nobitexApiKey || !credentials.nobitexApiPrivateKey) {
+      throw new Error("Nobitex API-key auth requires both NOBITEX_API_KEY and NOBITEX_API_PRIVATE_KEY");
+    }
+    Object.assign(headers, createNobitexApiKeyHeaders({
+      publicKey: credentials.nobitexApiKey,
+      privateKey: credentials.nobitexApiPrivateKey,
+      method: "GET",
+      pathAndQuery: path,
+    }));
+  } else if (credentials.nobitexApiToken) {
+    // Keep compatibility with legacy Nobitex user tokens.
+    const apiToken = credentials.nobitexApiToken.replace(/^Token\s+/i, "").trim();
+    headers.Authorization = "Token " + apiToken;
+  } else {
+    throw new Error("Nobitex read-only credentials are not configured");
+  }
+
+  const response = await fetch("https://apiv2.nobitex.ir" + path, {
     method: "GET",
-    headers: { Authorization: "Token " + apiToken, Accept: "application/json" },
+    headers,
     cache: "no-store",
     signal: AbortSignal.timeout(20000),
   });
   if (!response.ok) throw new Error("Nobitex HTTP " + response.status);
   const data = await response.json();
-  return (Array.isArray(data?.wallets) ? data.wallets : []).map((wallet: any) => {
+  if (data?.status !== "ok" || !Array.isArray(data?.wallets)) {
+    throw new Error("Nobitex returned an invalid wallet-list response");
+  }
+  return data.wallets.map((wallet: any) => {
     const currency = String(wallet?.currency ?? "").toUpperCase();
     const divisor = currency === "RLS" ? 10 : 1;
     return {
@@ -144,17 +176,24 @@ export async function POST(request: NextRequest) {
     await ensureArbixSeeded();
     const [config] = await db.select().from(arbixConfig).limit(1);
     const credentials = resolveEffectiveCredentials(config);
-    if (!credentials.wallexApiKey && !credentials.nobitexApiToken) {
-      return NextResponse.json({ ok: false, error: "No exchange read-only API credentials are configured in the Arbix vault" }, { status: 424 });
+    const hasNobitexCredentials = Boolean(
+      credentials.nobitexApiToken || credentials.nobitexApiKey || credentials.nobitexApiPrivateKey,
+    );
+    if (!credentials.wallexApiKey && !hasNobitexCredentials) {
+      return NextResponse.json({ ok: false, error: "No exchange read-only API credentials are configured in the server environment or vault" }, { status: 424 });
     }
 
     const results = await Promise.allSettled([
       credentials.wallexApiKey ? readWallex(credentials.wallexApiKey) : Promise.resolve([] as Balance[]),
-      credentials.nobitexApiToken ? readNobitex(credentials.nobitexApiToken) : Promise.resolve([] as Balance[]),
+      hasNobitexCredentials
+        ? readNobitex(credentials)
+        : Promise.resolve([] as Balance[]),
     ]);
 
     const balances: Balance[] = [];
     const errors: string[] = [];
+    if (!credentials.wallexApiKey) errors.push("Wallex: read-only credentials not configured");
+    if (!hasNobitexCredentials) errors.push("Nobitex: read-only credentials not configured");
     if (results[0].status === "fulfilled") balances.push(...results[0].value);
     else errors.push("Wallex: " + (results[0].reason instanceof Error ? results[0].reason.message : "request failed"));
     if (results[1].status === "fulfilled") balances.push(...results[1].value);
@@ -172,7 +211,7 @@ export async function POST(request: NextRequest) {
     }
 
     return NextResponse.json({
-      ok: true,
+      ok: errors.length === 0,
       mode: "READ_ONLY",
       updatedCount,
       wallexAssets: balances.filter((x) => x.exchange === "wallex").length,

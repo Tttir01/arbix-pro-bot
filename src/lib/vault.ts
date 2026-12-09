@@ -106,11 +106,18 @@ export function resolveEffectiveCredentials(cfg?: {
     dbWallexKey || (process.env.WALLEX_API_KEY ?? "").trim();
   const nobitexApiToken =
     dbNobitexToken || (process.env.NOBITEX_API_TOKEN ?? "").trim();
+  // Nobitex's scoped API-key pair is intentionally environment-only; do not
+  // expose or copy its private key through the dashboard/config API.
+  const nobitexApiKey = (process.env.NOBITEX_API_KEY ?? "").trim();
+  const nobitexApiPrivateKey =
+    (process.env.NOBITEX_API_PRIVATE_KEY ?? "").trim();
 
   return {
     telegramBotToken,
     telegramChatId,
     wallexApiKey,
     nobitexApiToken,
+    nobitexApiKey,
+    nobitexApiPrivateKey,
   };
 }
