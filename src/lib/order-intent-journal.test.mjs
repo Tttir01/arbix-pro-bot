@@ -262,6 +262,54 @@ test("order journal records valid lifecycle transitions atomically and rejects t
   }
 });
 
+test("concurrent lifecycle transitions remain serialized and event history stays contiguous", async () => {
+  const { pglite, db } = await createTestDatabase();
+  try {
+    const { intent } = await createOrderIntent(db, draft());
+    for (const nextStatus of ["SUBMITTING", "SUBMITTED"]) {
+      await appendOrderIntentEvent(db, {
+        orderIntentId: intent.id,
+        eventType: `STATE_${nextStatus}`,
+        nextStatus,
+      });
+    }
+
+    const attempts = await Promise.allSettled([
+      appendOrderIntentEvent(db, {
+        orderIntentId: intent.id,
+        eventType: "CANCEL_REQUESTED",
+        nextStatus: "CANCEL_REQUESTED",
+      }),
+      appendOrderIntentEvent(db, {
+        orderIntentId: intent.id,
+        eventType: "FILL_CONFIRMED",
+        nextStatus: "FILLED",
+      }),
+    ]);
+    assert.ok(attempts.some((result) => result.status === "fulfilled"));
+    assert.ok(attempts.every((result) =>
+      result.status === "fulfilled" || result.reason instanceof OrderIntentTransitionError,
+    ));
+
+    const events = await pglite.query(
+      "SELECT from_status, to_status FROM live_order_events WHERE queue_id = $1 ORDER BY id",
+      [intent.id],
+    );
+    assert.equal(events.rows.at(-1).to_status, "FILLED");
+    for (let index = 1; index < events.rows.length; index += 1) {
+      assert.equal(events.rows[index].from_status, events.rows[index - 1].to_status);
+    }
+
+    const current = await pglite.query(
+      "SELECT status FROM live_order_queue WHERE id = $1",
+      [intent.id],
+    );
+    assert.equal(current.rows[0].status, events.rows.at(-1).to_status);
+  } finally {
+    await pglite.close();
+  }
+});
+
 test("invalid intents fail before persistence", async () => {
   const { pglite, db } = await createTestDatabase();
   try {
