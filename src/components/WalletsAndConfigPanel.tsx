@@ -257,10 +257,10 @@ export function WalletsAndConfigPanel({
             </div>
             <div>
               <h3 className="text-base font-bold text-white">
-                موجودی‌های ثبت‌شده و read-only صرافی‌ها
+                موجودی واقعی صرافی‌ها (همگام‌سازی read-only)
               </h3>
               <p className="text-xs leading-5 text-amber-200/80">
-                موجودی‌ها ممکن است دستی یا قدیمی باشند و با صرافی تطبیق نشده‌اند؛ دادهٔ زنده یا تأییدشده نیستند. عملیات این صفحه فقط دفتر محلی PAPER را تغییر می‌دهد.
+                این مقادیر از آخرین پاسخ API صرافی‌ها دریافت می‌شوند. اطلاعات فقط‌خواندنی است و با موجودی شبیه‌سازی PAPER مخلوط نمی‌شود.
               </p>
             </div>
           </div>
@@ -290,13 +290,13 @@ export function WalletsAndConfigPanel({
         {/* Valuation Summary Cards */}
         <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="rounded-xl border border-slate-800 bg-[#070B14] p-3.5">
-            <div className="text-xs text-slate-400">برآورد دفتر محلی والکس (غیرتطبیق‌شده)</div>
+            <div className="text-xs text-slate-400">ارزش تقریبی موجودی والکس</div>
             <div className="font-num mt-1 text-lg font-extrabold text-sky-300" dir="ltr">
               {formatInt(wallexTotalValueIrt)} IRT
             </div>
           </div>
           <div className="rounded-xl border border-slate-800 bg-[#070B14] p-3.5">
-            <div className="text-xs text-slate-400">برآورد دفتر محلی نوبیتکس (غیرتطبیق‌شده)</div>
+            <div className="text-xs text-slate-400">ارزش تقریبی موجودی نوبیتکس</div>
             <div className="font-num mt-1 text-lg font-extrabold text-purple-300" dir="ltr">
               {formatInt(nobitexTotalValueIrt)} IRT
             </div>
