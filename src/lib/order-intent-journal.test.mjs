@@ -112,6 +112,34 @@ test("event retries are idempotent and reject reuse with a different payload", a
   }
 });
 
+test("concurrent delivery of the same event creates one lifecycle transition", async () => {
+  const { pglite, db } = await createTestDatabase();
+  try {
+    const { intent } = await createOrderIntent(db, draft());
+    const duplicateDelivery = {
+      orderIntentId: intent.id,
+      eventIdempotencyKey: "same-concurrent-event-001",
+      eventType: "SUBMISSION_STARTED",
+      nextStatus: "SUBMITTING",
+    };
+    const results = await Promise.all([
+      recordEvent(db, duplicateDelivery),
+      recordEvent(db, duplicateDelivery),
+    ]);
+
+    assert.deepEqual(results.map((result) => result.duplicate).sort(), [false, true]);
+    const rows = await pglite.query(`
+      SELECT q.status, COUNT(e.id)::int AS event_count
+      FROM live_order_queue q
+      LEFT JOIN live_order_events e ON e.queue_id = q.id
+      WHERE q.id = $1 GROUP BY q.id
+    `, [intent.id]);
+    assert.deepEqual(rows.rows[0], { status: "SUBMITTING", event_count: 2 });
+  } finally {
+    await pglite.close();
+  }
+});
+
 test("concurrent retries create one intent and one creation event", async () => {
   const { pglite, db } = await createTestDatabase();
   try {
@@ -399,6 +427,19 @@ test("journal audit accepts valid history and detects status drift or broken eve
     assert.deepEqual(await auditOrderIntentJournal(db, tampered.id), {
       valid: false,
       issue: "BROKEN_EVENT_CHAIN",
+      eventCount: 1,
+    });
+
+    const legacyDraft = draft();
+    legacyDraft.clientRequestId = "audit-legacy-event-001";
+    const { intent: legacy } = await createOrderIntent(db, legacyDraft);
+    await pglite.query(
+      "UPDATE live_order_events SET event_idempotency_key = NULL WHERE queue_id = $1",
+      [legacy.id],
+    );
+    assert.deepEqual(await auditOrderIntentJournal(db, legacy.id), {
+      valid: false,
+      issue: "MISSING_EVENT_IDEMPOTENCY_KEY",
       eventCount: 1,
     });
     await assert.rejects(auditOrderIntentJournal(db, 999_999), /not found/);

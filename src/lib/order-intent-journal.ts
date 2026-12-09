@@ -255,6 +255,7 @@ export async function createOrderIntent(
 
 export type OrderIntentJournalAuditIssue =
   | "MISSING_EVENT_HISTORY"
+  | "MISSING_EVENT_IDEMPOTENCY_KEY"
   | "MISSING_REQUEST_FINGERPRINT"
   | "BROKEN_EVENT_CHAIN"
   | "CURRENT_STATUS_DIVERGENCE";
@@ -283,6 +284,7 @@ export async function auditOrderIntentJournal(
   const events = await database
     .select({
       eventType: liveOrderEvents.eventType,
+      eventIdempotencyKey: liveOrderEvents.eventIdempotencyKey,
       fromStatus: liveOrderEvents.fromStatus,
       toStatus: liveOrderEvents.toStatus,
     })
@@ -292,6 +294,9 @@ export async function auditOrderIntentJournal(
 
   if (events.length === 0) {
     return { valid: false, issue: "MISSING_EVENT_HISTORY", eventCount: 0 };
+  }
+  if (events.some((event) => !event.eventIdempotencyKey)) {
+    return { valid: false, issue: "MISSING_EVENT_IDEMPOTENCY_KEY", eventCount: events.length };
   }
   if (
     !intent.clientRequestId ||
