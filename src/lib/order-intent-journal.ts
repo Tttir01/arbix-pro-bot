@@ -343,7 +343,7 @@ export async function listOrderIntentsForReconciliation(
     throw new Error(`limit must be an integer between 1 and ${MAX_RECONCILIATION_BATCH_SIZE}`);
   }
 
-  return database
+  const unresolvedIntents = await database
     .select({
       id: liveOrderQueue.id,
       clientRequestId: liveOrderQueue.clientRequestId,
@@ -357,6 +357,11 @@ export async function listOrderIntentsForReconciliation(
     .where(inArray(liveOrderQueue.status, [...reconciliationStatuses]))
     .orderBy(asc(liveOrderQueue.updatedAt), asc(liveOrderQueue.id))
     .limit(limit);
+
+  return unresolvedIntents.map((intent) => ({
+    ...intent,
+    automaticResubmissionAllowed: false as const,
+  }));
 }
 
 export async function appendOrderIntentEvent(
