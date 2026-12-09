@@ -10,6 +10,7 @@ const {
   auditOrderIntentJournal,
   createOrderIntent,
   listOrderIntentsForReconciliation,
+  OrderEventIdempotencyConflictError,
   OrderIdempotencyConflictError,
   OrderIntentTransitionError,
 } = await import("./order-intent-journal.ts");
@@ -32,6 +33,14 @@ async function createTestDatabase() {
   const pglite = new PGlite();
   await initializeAppSchema({ query: (statement) => pglite.exec(statement) });
   return { pglite, db: drizzle(pglite, { schema }) };
+}
+
+let testEventSequence = 0;
+function recordEvent(database, input) {
+  return appendOrderIntentEvent(database, {
+    ...input,
+    eventIdempotencyKey: input.eventIdempotencyKey ?? `test-event-${++testEventSequence}`,
+  });
 }
 
 test("order journal is idempotent and binds one request ID to one canonical payload", async () => {
@@ -57,6 +66,47 @@ test("order journal is idempotent and binds one request ID to one canonical payl
       [first.intent.id],
     );
     assert.deepEqual(events.rows, [{ event_type: "INTENT_CREATED", to_status: "PREPARED" }]);
+  } finally {
+    await pglite.close();
+  }
+});
+
+test("event retries are idempotent and reject reuse with a different payload", async () => {
+  const { pglite, db } = await createTestDatabase();
+  try {
+    const { intent } = await createOrderIntent(db, draft());
+    const eventInput = {
+      orderIntentId: intent.id,
+      eventIdempotencyKey: "exchange-update-event-001",
+      eventType: "SUBMIT_STARTED",
+      nextStatus: "SUBMITTING",
+      details: { exchange: "wallex", clientOrderId: "client-42" },
+    };
+    const first = await recordEvent(db, eventInput);
+    assert.equal(first.duplicate, false);
+
+    await recordEvent(db, {
+      orderIntentId: intent.id,
+      eventType: "EXCHANGE_ACCEPTED",
+      nextStatus: "SUBMITTED",
+    });
+    const retry = await recordEvent(db, eventInput);
+    assert.equal(retry.duplicate, true);
+    assert.equal(retry.intent.status, "SUBMITTED");
+
+    await assert.rejects(recordEvent(db, {
+      ...eventInput,
+      details: { exchange: "wallex", clientOrderId: "different-client-id" },
+    }), OrderEventIdempotencyConflictError);
+
+    const result = await pglite.query(`
+      SELECT q.status, COUNT(e.id)::int AS event_count
+      FROM live_order_queue q
+      LEFT JOIN live_order_events e ON e.queue_id = q.id
+      WHERE q.id = $1
+      GROUP BY q.id
+    `, [intent.id]);
+    assert.deepEqual(result.rows[0], { status: "SUBMITTED", event_count: 3 });
   } finally {
     await pglite.close();
   }
@@ -118,12 +168,12 @@ test("reconciliation inventory is bounded, ordered, read-only, and excludes safe
     const uncertainDraft = draft();
     uncertainDraft.clientRequestId = "reconcile-uncertain-0001";
     const { intent: uncertain } = await createOrderIntent(db, uncertainDraft);
-    await appendOrderIntentEvent(db, {
+    await recordEvent(db, {
       orderIntentId: uncertain.id,
       eventType: "SUBMIT_STARTED",
       nextStatus: "SUBMITTING",
     });
-    await appendOrderIntentEvent(db, {
+    await recordEvent(db, {
       orderIntentId: uncertain.id,
       eventType: "OUTCOME_UNKNOWN",
       nextStatus: "UNKNOWN",
@@ -133,7 +183,7 @@ test("reconciliation inventory is bounded, ordered, read-only, and excludes safe
     partialDraft.clientRequestId = "reconcile-partial-0001";
     const { intent: partial } = await createOrderIntent(db, partialDraft);
     for (const nextStatus of ["SUBMITTING", "SUBMITTED", "PARTIALLY_FILLED"]) {
-      await appendOrderIntentEvent(db, {
+      await recordEvent(db, {
         orderIntentId: partial.id,
         eventType: `STATE_${nextStatus}`,
         nextStatus,
@@ -143,7 +193,7 @@ test("reconciliation inventory is bounded, ordered, read-only, and excludes safe
     const terminalDraft = draft();
     terminalDraft.clientRequestId = "reconcile-terminal-0001";
     const { intent: terminal } = await createOrderIntent(db, terminalDraft);
-    await appendOrderIntentEvent(db, {
+    await recordEvent(db, {
       orderIntentId: terminal.id,
       eventType: "CANCEL_BEFORE_SUBMIT",
       nextStatus: "CANCELLED",
@@ -195,7 +245,7 @@ test("event persistence failure rolls back the matching status update", async ()
       ADD CONSTRAINT reject_test_event CHECK (event_type <> 'FORCED_FAILURE')
     `);
 
-    await assert.rejects(appendOrderIntentEvent(db, {
+    await assert.rejects(recordEvent(db, {
       orderIntentId: intent.id,
       eventType: "FORCED_FAILURE",
       nextStatus: "SUBMITTING",
@@ -221,7 +271,7 @@ test("order journal records valid lifecycle transitions atomically and rejects t
   try {
     const { intent } = await createOrderIntent(db, draft());
     for (const nextStatus of ["SUBMITTING", "SUBMITTED", "PARTIALLY_FILLED", "FILLED"]) {
-      await appendOrderIntentEvent(db, {
+      await recordEvent(db, {
         orderIntentId: intent.id,
         eventType: `STATE_${nextStatus}`,
         nextStatus,
@@ -235,7 +285,7 @@ test("order journal records valid lifecycle transitions atomically and rejects t
     }
 
     await assert.rejects(
-      appendOrderIntentEvent(db, {
+      recordEvent(db, {
         orderIntentId: intent.id,
         eventType: "TRY_REOPEN",
         nextStatus: "SUBMITTED",
@@ -268,7 +318,7 @@ test("concurrent lifecycle transitions remain serialized and event history stays
   try {
     const { intent } = await createOrderIntent(db, draft());
     for (const nextStatus of ["SUBMITTING", "SUBMITTED"]) {
-      await appendOrderIntentEvent(db, {
+      await recordEvent(db, {
         orderIntentId: intent.id,
         eventType: `STATE_${nextStatus}`,
         nextStatus,
@@ -276,12 +326,12 @@ test("concurrent lifecycle transitions remain serialized and event history stays
     }
 
     const attempts = await Promise.allSettled([
-      appendOrderIntentEvent(db, {
+      recordEvent(db, {
         orderIntentId: intent.id,
         eventType: "CANCEL_REQUESTED",
         nextStatus: "CANCEL_REQUESTED",
       }),
-      appendOrderIntentEvent(db, {
+      recordEvent(db, {
         orderIntentId: intent.id,
         eventType: "FILL_CONFIRMED",
         nextStatus: "FILLED",
@@ -315,7 +365,7 @@ test("journal audit accepts valid history and detects status drift or broken eve
   const { pglite, db } = await createTestDatabase();
   try {
     const { intent: intact } = await createOrderIntent(db, draft());
-    await appendOrderIntentEvent(db, {
+    await recordEvent(db, {
       orderIntentId: intact.id,
       eventType: "SUBMISSION_STARTED",
       nextStatus: "SUBMITTING",

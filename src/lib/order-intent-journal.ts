@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import * as schema from "@/db/schema";
 import { liveOrderEvents, liveOrderQueue } from "@/db/schema";
@@ -86,6 +86,15 @@ export class OrderIntentTransitionError extends Error {
   }
 }
 
+export class OrderEventIdempotencyConflictError extends Error {
+  readonly code = "ORDER_EVENT_IDEMPOTENCY_CONFLICT";
+
+  constructor() {
+    super("This event idempotency key was already used for a different event");
+    this.name = "OrderEventIdempotencyConflictError";
+  }
+}
+
 function canonicalize(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalize);
   if (value && typeof value === "object") {
@@ -166,6 +175,11 @@ function hashDraft(draft: OrderIntentDraft): string {
     .digest("hex");
 }
 
+function creationEventKey(clientRequestId: string): string {
+  const digest = createHash("sha256").update(clientRequestId).digest("hex");
+  return `intent-created:${digest}`;
+}
+
 function sanitizeEventDetails(details: OrderEventDetails = {}): string {
   const safe: OrderEventDetails = {};
   for (const [key, value] of Object.entries(details)) {
@@ -186,7 +200,7 @@ function sanitizeEventDetails(details: OrderEventDetails = {}): string {
       }
     }
   }
-  return JSON.stringify(safe);
+  return JSON.stringify(canonicalize(safe));
 }
 
 export async function createOrderIntent(
@@ -221,6 +235,7 @@ export async function createOrderIntent(
         eventType: "INTENT_CREATED",
         fromStatus: null,
         toStatus: "PREPARED",
+        eventIdempotencyKey: creationEventKey(draft.clientRequestId),
         detailsJson: "{}",
       });
       return { created: true, intent: created };
@@ -343,11 +358,16 @@ export async function appendOrderIntentEvent(
   database: JournalDatabase,
   input: {
     orderIntentId: number;
+    eventIdempotencyKey: string;
     eventType: string;
     nextStatus: OrderIntentStatus;
     details?: OrderEventDetails;
   },
 ) {
+  const eventIdempotencyKey = boundedText(input.eventIdempotencyKey, "eventIdempotencyKey", 128);
+  if (!/^[A-Za-z0-9._:-]{8,128}$/.test(eventIdempotencyKey)) {
+    throw new Error("eventIdempotencyKey must use 8-128 safe identifier characters");
+  }
   const eventType = boundedText(input.eventType, "eventType", 80);
   if (!/^[A-Z][A-Z0-9_:-]*$/.test(eventType)) {
     throw new Error("eventType must be a safe uppercase event identifier");
@@ -365,6 +385,24 @@ export async function appendOrderIntentEvent(
       .for("update")
       .limit(1);
     if (!current) throw new Error("Order intent not found");
+
+    const [existingEvent] = await tx
+      .select()
+      .from(liveOrderEvents)
+      .where(and(
+        eq(liveOrderEvents.queueId, input.orderIntentId),
+        eq(liveOrderEvents.eventIdempotencyKey, eventIdempotencyKey),
+      ))
+      .limit(1);
+    if (existingEvent) {
+      const isSameEvent =
+        existingEvent.queueId === input.orderIntentId &&
+        existingEvent.eventType === eventType &&
+        existingEvent.toStatus === input.nextStatus &&
+        existingEvent.detailsJson === detailsJson;
+      if (!isSameEvent) throw new OrderEventIdempotencyConflictError();
+      return { duplicate: true, intent: current, event: existingEvent };
+    }
 
     const currentStatus = current.status as OrderIntentStatus;
     if (!transitions[currentStatus]?.includes(input.nextStatus)) {
@@ -387,10 +425,11 @@ export async function appendOrderIntentEvent(
       eventType,
       fromStatus: current.status,
       toStatus: input.nextStatus,
+      eventIdempotencyKey,
       detailsJson,
       createdAt: now,
     }).returning();
 
-    return { intent: updated, event };
+    return { duplicate: false, intent: updated, event };
   });
 }
