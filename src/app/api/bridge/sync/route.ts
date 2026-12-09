@@ -137,31 +137,32 @@ async function readNobitex(credentials: NobitexCredentials): Promise<Balance[]> 
 }
 
 async function saveBalances(balances: Balance[]) {
-  let updatedCount = 0;
+  // The exchange API returns a complete wallet snapshot. Replace each
+  // successfully-read exchange snapshot so seeded PAPER demo rows cannot
+  // survive beside the real wallet balances.
+  const byExchange = new Map<Balance["exchange"], Balance[]>();
   for (const item of balances) {
-    const existing = await db.select({ id: exchangeBalances.id })
-      .from(exchangeBalances)
-      .where(and(
-        eq(exchangeBalances.exchange, item.exchange),
-        eq(exchangeBalances.asset, item.asset),
-      ))
-      .limit(1);
-
-    if (existing.length) {
-      await db.update(exchangeBalances)
-        .set({ freeAmount: item.free, lockedAmount: item.locked, updatedAt: new Date() })
-        .where(eq(exchangeBalances.id, existing[0].id));
-    } else {
-      await db.insert(exchangeBalances).values({
-        exchange: item.exchange,
-        asset: item.asset,
-        freeAmount: item.free,
-        lockedAmount: item.locked,
-        updatedAt: new Date(),
-      });
-    }
-    updatedCount++;
+    const group = byExchange.get(item.exchange) ?? [];
+    group.push(item);
+    byExchange.set(item.exchange, group);
   }
+
+  let updatedCount = 0;
+  await db.transaction(async (tx) => {
+    for (const [exchange, items] of byExchange) {
+      await tx.delete(exchangeBalances).where(eq(exchangeBalances.exchange, exchange));
+      if (items.length) {
+        await tx.insert(exchangeBalances).values(items.map((item) => ({
+          exchange: item.exchange,
+          asset: item.asset,
+          freeAmount: item.free,
+          lockedAmount: item.locked,
+          updatedAt: new Date(),
+        })));
+      }
+      updatedCount += items.length;
+    }
+  });
   return updatedCount;
 }
 
