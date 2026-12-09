@@ -8,6 +8,7 @@ const schema = await import("../db/schema.ts");
 const {
   appendOrderIntentEvent,
   createOrderIntent,
+  listOrderIntentsForReconciliation,
   OrderIdempotencyConflictError,
   OrderIntentTransitionError,
 } = await import("./order-intent-journal.ts");
@@ -105,6 +106,80 @@ test("persisted intent and idempotency survive a database restart snapshot", asy
       [created.intent.id],
     );
     assert.deepEqual(events.rows, [{ event_type: "INTENT_CREATED", to_status: "PREPARED" }]);
+  } finally {
+    await pglite.close();
+  }
+});
+
+test("reconciliation inventory is bounded, ordered, read-only, and excludes safe or terminal intents", async () => {
+  const { pglite, db } = await createTestDatabase();
+  try {
+    const uncertainDraft = draft();
+    uncertainDraft.clientRequestId = "reconcile-uncertain-0001";
+    const { intent: uncertain } = await createOrderIntent(db, uncertainDraft);
+    await appendOrderIntentEvent(db, {
+      orderIntentId: uncertain.id,
+      eventType: "SUBMIT_STARTED",
+      nextStatus: "SUBMITTING",
+    });
+    await appendOrderIntentEvent(db, {
+      orderIntentId: uncertain.id,
+      eventType: "OUTCOME_UNKNOWN",
+      nextStatus: "UNKNOWN",
+    });
+
+    const partialDraft = draft();
+    partialDraft.clientRequestId = "reconcile-partial-0001";
+    const { intent: partial } = await createOrderIntent(db, partialDraft);
+    for (const nextStatus of ["SUBMITTING", "SUBMITTED", "PARTIALLY_FILLED"]) {
+      await appendOrderIntentEvent(db, {
+        orderIntentId: partial.id,
+        eventType: `STATE_${nextStatus}`,
+        nextStatus,
+      });
+    }
+
+    const terminalDraft = draft();
+    terminalDraft.clientRequestId = "reconcile-terminal-0001";
+    const { intent: terminal } = await createOrderIntent(db, terminalDraft);
+    await appendOrderIntentEvent(db, {
+      orderIntentId: terminal.id,
+      eventType: "CANCEL_BEFORE_SUBMIT",
+      nextStatus: "CANCELLED",
+    });
+
+    const preparedDraft = draft();
+    preparedDraft.clientRequestId = "reconcile-prepared-0001";
+    const { intent: prepared } = await createOrderIntent(db, preparedDraft);
+
+    await pglite.query(
+      "UPDATE live_order_queue SET updated_at = $1 WHERE id = $2",
+      ["2026-01-01T00:00:00Z", uncertain.id],
+    );
+    await pglite.query(
+      "UPDATE live_order_queue SET updated_at = $1 WHERE id = $2",
+      ["2026-01-02T00:00:00Z", partial.id],
+    );
+
+    const inventory = await listOrderIntentsForReconciliation(db);
+    assert.deepEqual(inventory.map(({ id, status }) => ({ id, status })), [
+      { id: uncertain.id, status: "UNKNOWN" },
+      { id: partial.id, status: "PARTIALLY_FILLED" },
+    ]);
+    assert.deepEqual(await listOrderIntentsForReconciliation(db, 1), [inventory[0]]);
+    await assert.rejects(listOrderIntentsForReconciliation(db, 0), /limit must be/);
+    await assert.rejects(listOrderIntentsForReconciliation(db, 201), /limit must be/);
+
+    const unchanged = await pglite.query(
+      "SELECT id, status FROM live_order_queue WHERE id = ANY($1::int[]) ORDER BY id",
+      [[uncertain.id, partial.id, terminal.id, prepared.id]],
+    );
+    assert.deepEqual(unchanged.rows.map(({ id, status }) => ({ id, status })), [
+      { id: uncertain.id, status: "UNKNOWN" },
+      { id: partial.id, status: "PARTIALLY_FILLED" },
+      { id: terminal.id, status: "CANCELLED" },
+      { id: prepared.id, status: "PREPARED" },
+    ]);
   } finally {
     await pglite.close();
   }

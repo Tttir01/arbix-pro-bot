@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { asc, eq, inArray } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import * as schema from "@/db/schema";
 import { liveOrderEvents, liveOrderQueue } from "@/db/schema";
@@ -51,6 +51,14 @@ const transitions: Record<OrderIntentStatus, readonly OrderIntentStatus[]> = {
 };
 
 const terminalStatuses = new Set<OrderIntentStatus>(["FILLED", "CANCELLED", "FAILED"]);
+const reconciliationStatuses = [
+  "SUBMITTING",
+  "SUBMITTED",
+  "PARTIALLY_FILLED",
+  "CANCEL_REQUESTED",
+  "UNKNOWN",
+] as const satisfies readonly OrderIntentStatus[];
+const MAX_RECONCILIATION_BATCH_SIZE = 200;
 const safeDetailKeys = new Set([
   "exchange",
   "clientOrderId",
@@ -228,6 +236,33 @@ export async function createOrderIntent(
     if (existing.requestHash !== requestHash) throw new OrderIdempotencyConflictError();
     return { created: false, intent: existing };
   });
+}
+
+/**
+ * Read-only recovery inventory. It never submits, retries, or changes an order.
+ */
+export async function listOrderIntentsForReconciliation(
+  database: JournalDatabase,
+  limit = 50,
+) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_RECONCILIATION_BATCH_SIZE) {
+    throw new Error(`limit must be an integer between 1 and ${MAX_RECONCILIATION_BATCH_SIZE}`);
+  }
+
+  return database
+    .select({
+      id: liveOrderQueue.id,
+      clientRequestId: liveOrderQueue.clientRequestId,
+      requestHash: liveOrderQueue.requestHash,
+      status: liveOrderQueue.status,
+      legsJson: liveOrderQueue.legsJson,
+      exchangeOrderIdsJson: liveOrderQueue.exchangeOrderIdsJson,
+      updatedAt: liveOrderQueue.updatedAt,
+    })
+    .from(liveOrderQueue)
+    .where(inArray(liveOrderQueue.status, [...reconciliationStatuses]))
+    .orderBy(asc(liveOrderQueue.updatedAt), asc(liveOrderQueue.id))
+    .limit(limit);
 }
 
 export async function appendOrderIntentEvent(
