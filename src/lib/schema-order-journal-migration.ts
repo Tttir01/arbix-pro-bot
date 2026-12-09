@@ -24,8 +24,17 @@ export async function applyOrderJournalMigration(
       from_status TEXT,
       to_status TEXT NOT NULL,
       details_json TEXT NOT NULL DEFAULT '{}',
+      event_idempotency_key TEXT,
       created_at TIMESTAMP NOT NULL DEFAULT NOW()
     )
+  `);
+  await client.query(`
+    ALTER TABLE live_order_events
+      ADD COLUMN IF NOT EXISTS event_idempotency_key TEXT
+  `);
+  await client.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS live_order_events_idempotency_key_uq
+    ON live_order_events (queue_id, event_idempotency_key)
   `);
   await client.query(`
     CREATE OR REPLACE FUNCTION live_order_events_reject_mutation()

@@ -35,6 +35,14 @@ test("full schema initialization is idempotent and keeps LIVE fail-closed", asyn
       "request_hash",
       "updated_at",
     ]);
+    const eventIdempotencyColumn = await database.query(`
+      SELECT column_name FROM information_schema.columns
+      WHERE table_name = 'live_order_events'
+        AND column_name = 'event_idempotency_key'
+    `);
+    assert.deepEqual(eventIdempotencyColumn.rows, [
+      { column_name: "event_idempotency_key" },
+    ]);
 
     const journalInsert = await database.query(`
       INSERT INTO live_order_queue (
@@ -48,6 +56,16 @@ test("full schema initialization is idempotent and keeps LIVE fail-closed", asyn
       INSERT INTO live_order_events (queue_id, event_type, to_status)
       VALUES ($1, 'INTENT_CREATED', 'PREPARED')
     `, [journalId]);
+    await database.query(`
+      INSERT INTO live_order_events (
+        queue_id, event_type, to_status, event_idempotency_key
+      ) VALUES ($1, 'TEST_EVENT', 'PREPARED', 'db-event-key-001')
+    `, [journalId]);
+    await assert.rejects(database.query(`
+      INSERT INTO live_order_events (
+        queue_id, event_type, to_status, event_idempotency_key
+      ) VALUES ($1, 'DUPLICATE_EVENT', 'PREPARED', 'db-event-key-001')
+    `, [journalId]));
     await assert.rejects(database.query(`
       INSERT INTO live_order_queue (
         client_request_id, request_hash, strategy_type, strategy_label,

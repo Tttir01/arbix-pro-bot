@@ -180,11 +180,14 @@ export const liveOrderEvents = pgTable("live_order_events", {
   eventType: text("event_type").notNull(),
   fromStatus: text("from_status"),
   toStatus: text("to_status").notNull(),
+  eventIdempotencyKey: text("event_idempotency_key"),
   detailsJson: text("details_json").notNull().default("{}"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (table) => ({
   queueCreatedIdx: index("live_order_events_queue_created_idx")
     .on(table.queueId, table.createdAt),
+  eventIdempotencyUnique: uniqueIndex("live_order_events_idempotency_key_uq")
+    .on(table.queueId, table.eventIdempotencyKey),
 }));
 
 export type ArbixConfigRow = typeof arbixConfig.$inferSelect;
