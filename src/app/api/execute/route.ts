@@ -3,9 +3,8 @@ import { db } from "@/db";
 import {
   arbixConfig,
   arbixExecutions,
-  exchangeBalances,
 } from "@/db/schema";
-import { and, eq, gte, sql } from "drizzle-orm";
+import { eq, gte } from "drizzle-orm";
 import { ensureArbixSeeded } from "@/lib/seed";
 import {
   buildArbixTelegramReport,
@@ -85,11 +84,6 @@ export async function POST(request: NextRequest) {
     const strategyLabel = String(body.strategyLabel || "مثلثی (والکس)");
     const path = String(body.path || "IRT → LTC → USDT → IRT");
     const coin = String(body.coin || "LTC");
-    const exchangePrimary =
-      body.exchangePrimary === "nobitex" ? "nobitex" : "wallex";
-    const exchangeSecondary =
-      body.exchangeSecondary === "wallex" ? "wallex" : "nobitex";
-
     const capitalIrt = requestedCap;
     const grossProfitIrt = Math.round(Number(body.grossProfitIrt) || 0);
     const totalFeeIrt = Math.round(Number(body.totalFeeIrt) || 0);
@@ -113,78 +107,8 @@ export async function POST(request: NextRequest) {
     const executionMs = Math.max(145, Math.round(baseMs + jitter));
     const exchangeOrderIds: string[] = [];
 
-    // Update Exchange Balances in PostgreSQL
-    if (strategyType === "twoway") {
-      // Buy coin on primary exchange (IRT decreases, Coin increases), Sell same coin on secondary exchange (Coin decreases, IRT increases by capital + netProfit)
-      const buyPrice = Number(legs[0]?.price) || 89_500;
-      const coinQty = capitalIrt / Math.max(1, buyPrice);
-
-      await db
-        .update(exchangeBalances)
-        .set({
-          freeAmount: sql`GREATEST(0, ${exchangeBalances.freeAmount} - ${capitalIrt})`,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(exchangeBalances.exchange, exchangePrimary),
-            eq(exchangeBalances.asset, "IRT")
-          )
-        );
-
-      await db
-        .update(exchangeBalances)
-        .set({
-          freeAmount: sql`${exchangeBalances.freeAmount} + ${coinQty}`,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(exchangeBalances.exchange, exchangePrimary),
-            eq(exchangeBalances.asset, coin)
-          )
-        );
-
-      await db
-        .update(exchangeBalances)
-        .set({
-          freeAmount: sql`GREATEST(0, ${exchangeBalances.freeAmount} - ${coinQty})`,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(exchangeBalances.exchange, exchangeSecondary),
-            eq(exchangeBalances.asset, coin)
-          )
-        );
-
-      await db
-        .update(exchangeBalances)
-        .set({
-          freeAmount: sql`GREATEST(0, ${exchangeBalances.freeAmount} + ${capitalIrt + netProfitIrt})`,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(exchangeBalances.exchange, exchangeSecondary),
-            eq(exchangeBalances.asset, "IRT")
-          )
-        );
-    } else {
-      // Triangular loop starts in IRT and settles back into IRT on the same exchange!
-      await db
-        .update(exchangeBalances)
-        .set({
-          freeAmount: sql`GREATEST(0, ${exchangeBalances.freeAmount} + ${netProfitIrt})`,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(exchangeBalances.exchange, exchangePrimary),
-            eq(exchangeBalances.asset, "IRT")
-          )
-        );
-    }
+    // PAPER executions are journal entries only. Never mutate the read-only
+    // exchange balance snapshot with simulated fills or P&L.
 
     // Insert execution record
     const [inserted] = await db

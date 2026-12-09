@@ -5,7 +5,7 @@ import {
   exchangeBalances,
   rebalanceTransfers,
 } from "@/db/schema";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { ensureArbixSeeded } from "@/lib/seed";
 import { buildArbixRebalanceReport } from "@/lib/format";
 import { dispatchTelegramMessage } from "@/lib/telegram";
@@ -66,50 +66,13 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const netReceived = Math.max(0, amount - networkFeeAsset);
     const txRef = `PAPER-SIM-${network.split(/\s+/)[0].toUpperCase()}-${Math.floor(
       100000 + Math.random() * 900000
     )}`;
     const status = instantSettle ? "SIMULATED" : "SIMULATED_PENDING";
 
-    // Update only the local PAPER ledger. No blockchain or exchange transfer is sent.
-    await db
-      .update(exchangeBalances)
-      .set({
-        freeAmount: sql`GREATEST(0, ${exchangeBalances.freeAmount} - ${amount})`,
-        updatedAt: new Date(),
-      })
-      .where(eq(exchangeBalances.id, sourceBal.id));
-
-    // In PAPER, model either immediate credit or a pending local ledger entry.
-    if (instantSettle) {
-      await db
-        .update(exchangeBalances)
-        .set({
-          freeAmount: sql`${exchangeBalances.freeAmount} + ${netReceived}`,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(exchangeBalances.exchange, toExchange),
-            eq(exchangeBalances.asset, asset)
-          )
-        );
-    } else {
-      await db
-        .update(exchangeBalances)
-        .set({
-          lockedAmount: sql`${exchangeBalances.lockedAmount} + ${netReceived}`,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(exchangeBalances.exchange, toExchange),
-            eq(exchangeBalances.asset, asset)
-          )
-        );
-    }
-
+    // This records a PAPER-only transfer scenario. Do not alter the real,
+    // read-only exchange balance snapshot.
     const [inserted] = await db
       .insert(rebalanceTransfers)
       .values({
@@ -193,22 +156,8 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ ok: true, transfer: tr });
     }
 
-    const netReceived = Math.max(0, tr.amount - tr.networkFeeAsset);
-
-    await db
-      .update(exchangeBalances)
-      .set({
-        lockedAmount: sql`GREATEST(0, ${exchangeBalances.lockedAmount} - ${netReceived})`,
-        freeAmount: sql`${exchangeBalances.freeAmount} + ${netReceived}`,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(exchangeBalances.exchange, tr.toExchange),
-          eq(exchangeBalances.asset, tr.asset)
-        )
-      );
-
+    // Completing a simulated transfer only advances its PAPER record; it must
+    // not credit or unlock the read-only exchange balance snapshot.
     const [updated] = await db
       .update(rebalanceTransfers)
       .set({ status: "SIMULATED" })

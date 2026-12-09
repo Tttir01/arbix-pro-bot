@@ -136,23 +136,18 @@ async function readNobitex(credentials: NobitexCredentials): Promise<Balance[]> 
   }).filter(validBalance);
 }
 
-async function saveBalances(balances: Balance[]) {
-  // The exchange API returns a complete wallet snapshot. Replace each
-  // successfully-read exchange snapshot so seeded PAPER demo rows cannot
-  // survive beside the real wallet balances.
-  const byExchange = new Map<Balance["exchange"], Balance[]>();
-  for (const item of balances) {
-    const group = byExchange.get(item.exchange) ?? [];
-    group.push(item);
-    byExchange.set(item.exchange, group);
-  }
+type ExchangeSnapshot = { exchange: Balance["exchange"]; balances: Balance[] };
 
+async function saveBalances(snapshots: ExchangeSnapshot[]) {
+  // Replace every successfully-read venue, including an empty but valid wallet
+  // list. Failed/missing venues are omitted so their last snapshot is preserved.
   let updatedCount = 0;
   await db.transaction(async (tx) => {
-    for (const [exchange, items] of byExchange) {
-      await tx.delete(exchangeBalances).where(eq(exchangeBalances.exchange, exchange));
-      if (items.length) {
-        await tx.insert(exchangeBalances).values(items.map((item) => ({
+    for (const snapshot of snapshots) {
+      await tx.delete(exchangeBalances)
+        .where(eq(exchangeBalances.exchange, snapshot.exchange));
+      if (snapshot.balances.length) {
+        await tx.insert(exchangeBalances).values(snapshot.balances.map((item) => ({
           exchange: item.exchange,
           asset: item.asset,
           freeAmount: item.free,
@@ -160,7 +155,7 @@ async function saveBalances(balances: Balance[]) {
           updatedAt: new Date(),
         })));
       }
-      updatedCount += items.length;
+      updatedCount += snapshot.balances.length;
     }
   });
   return updatedCount;
@@ -191,20 +186,31 @@ export async function POST(request: NextRequest) {
         : Promise.resolve([] as Balance[]),
     ]);
 
-    const balances: Balance[] = [];
+    const snapshots: ExchangeSnapshot[] = [];
     const errors: string[] = [];
-    if (!credentials.wallexApiKey) errors.push("Wallex: read-only credentials not configured");
-    if (!hasNobitexCredentials) errors.push("Nobitex: read-only credentials not configured");
-    if (results[0].status === "fulfilled") balances.push(...results[0].value);
-    else errors.push("Wallex: " + (results[0].reason instanceof Error ? results[0].reason.message : "request failed"));
-    if (results[1].status === "fulfilled") balances.push(...results[1].value);
-    else errors.push("Nobitex: " + (results[1].reason instanceof Error ? results[1].reason.message : "request failed"));
+    if (!credentials.wallexApiKey) {
+      errors.push("Wallex: read-only credentials not configured");
+    } else if (results[0].status === "fulfilled") {
+      snapshots.push({ exchange: "wallex", balances: results[0].value });
+    } else {
+      errors.push("Wallex: " + (results[0].reason instanceof Error ? results[0].reason.message : "request failed"));
+    }
 
-    if (!balances.length) {
+    if (!hasNobitexCredentials) {
+      errors.push("Nobitex: read-only credentials not configured");
+    } else if (results[1].status === "fulfilled") {
+      snapshots.push({ exchange: "nobitex", balances: results[1].value });
+    } else {
+      errors.push("Nobitex: " + (results[1].reason instanceof Error ? results[1].reason.message : "request failed"));
+    }
+
+    if (!snapshots.length) {
       return NextResponse.json({ ok: false, updatedCount: 0, errors }, { status: 502, headers: { "Cache-Control": "no-store" } });
     }
 
-    const updatedCount = await saveBalances(balances);
+    const updatedCount = await saveBalances(snapshots);
+    const wallexAssets = snapshots.find((x) => x.exchange === "wallex")?.balances.length ?? 0;
+    const nobitexAssets = snapshots.find((x) => x.exchange === "nobitex")?.balances.length ?? 0;
     if (config) {
       await db.update(arbixConfig)
         .set({ lastBridgeHeartbeatAt: new Date() })
@@ -215,8 +221,8 @@ export async function POST(request: NextRequest) {
       ok: errors.length === 0,
       mode: "READ_ONLY",
       updatedCount,
-      wallexAssets: balances.filter((x) => x.exchange === "wallex").length,
-      nobitexAssets: balances.filter((x) => x.exchange === "nobitex").length,
+      wallexAssets,
+      nobitexAssets,
       errors,
     }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
