@@ -7,6 +7,7 @@ const { initializeAppSchema } = await import("./schema-initializer.ts");
 const schema = await import("../db/schema.ts");
 const {
   appendOrderIntentEvent,
+  auditOrderIntentJournal,
   createOrderIntent,
   listOrderIntentsForReconciliation,
   OrderIdempotencyConflictError,
@@ -305,6 +306,52 @@ test("concurrent lifecycle transitions remain serialized and event history stays
       [intent.id],
     );
     assert.equal(current.rows[0].status, events.rows.at(-1).to_status);
+  } finally {
+    await pglite.close();
+  }
+});
+
+test("journal audit accepts valid history and detects status drift or broken event chains", async () => {
+  const { pglite, db } = await createTestDatabase();
+  try {
+    const { intent: intact } = await createOrderIntent(db, draft());
+    await appendOrderIntentEvent(db, {
+      orderIntentId: intact.id,
+      eventType: "SUBMISSION_STARTED",
+      nextStatus: "SUBMITTING",
+    });
+    assert.deepEqual(await auditOrderIntentJournal(db, intact.id), {
+      valid: true,
+      eventCount: 2,
+    });
+
+    const driftDraft = draft();
+    driftDraft.clientRequestId = "audit-drift-request-001";
+    const { intent: drifted } = await createOrderIntent(db, driftDraft);
+    await pglite.query(
+      "UPDATE live_order_queue SET status = 'UNKNOWN' WHERE id = $1",
+      [drifted.id],
+    );
+    assert.deepEqual(await auditOrderIntentJournal(db, drifted.id), {
+      valid: false,
+      issue: "CURRENT_STATUS_DIVERGENCE",
+      eventCount: 1,
+    });
+
+    const tamperDraft = draft();
+    tamperDraft.clientRequestId = "audit-tamper-request-001";
+    const { intent: tampered } = await createOrderIntent(db, tamperDraft);
+    await pglite.exec("DROP TRIGGER live_order_events_append_only_trg ON live_order_events");
+    await pglite.query(
+      "UPDATE live_order_events SET to_status = 'FAILED' WHERE queue_id = $1",
+      [tampered.id],
+    );
+    assert.deepEqual(await auditOrderIntentJournal(db, tampered.id), {
+      valid: false,
+      issue: "BROKEN_EVENT_CHAIN",
+      eventCount: 1,
+    });
+    await assert.rejects(auditOrderIntentJournal(db, 999_999), /not found/);
   } finally {
     await pglite.close();
   }
