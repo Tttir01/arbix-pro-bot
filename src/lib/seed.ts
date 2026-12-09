@@ -1,7 +1,6 @@
 import { db } from "@/db";
 import {
   arbixConfig,
-  exchangeBalances,
   arbixExecutions,
   telegramMessages,
   rebalanceTransfers,
@@ -94,37 +93,8 @@ export async function ensureArbixSeeded(): Promise<void> {
         }
       }
 
-      const [{ value: balCount }] = await db
-        .select({ value: count() })
-        .from(exchangeBalances);
-
-      if (balCount === 0) {
-        await db.insert(exchangeBalances).values([
-          // Wallex Balances
-          { exchange: "wallex", asset: "IRT", freeAmount: 95_000_000, lockedAmount: 0 },
-          { exchange: "wallex", asset: "USDT", freeAmount: 850, lockedAmount: 0 },
-          { exchange: "wallex", asset: "LTC", freeAmount: 6.5, lockedAmount: 0 },
-          { exchange: "wallex", asset: "TRX", freeAmount: 2200, lockedAmount: 0 },
-          { exchange: "wallex", asset: "TON", freeAmount: 145, lockedAmount: 0 },
-          { exchange: "wallex", asset: "XRP", freeAmount: 260, lockedAmount: 0 },
-          { exchange: "wallex", asset: "SOL", freeAmount: 3.8, lockedAmount: 0 },
-          { exchange: "wallex", asset: "ETH", freeAmount: 0.32, lockedAmount: 0 },
-          { exchange: "wallex", asset: "BTC", freeAmount: 0.0085, lockedAmount: 0 },
-          { exchange: "wallex", asset: "DOGE", freeAmount: 3100, lockedAmount: 0 },
-
-          // Nobitex Balances
-          { exchange: "nobitex", asset: "IRT", freeAmount: 112_000_000, lockedAmount: 0 },
-          { exchange: "nobitex", asset: "USDT", freeAmount: 960, lockedAmount: 0 },
-          { exchange: "nobitex", asset: "LTC", freeAmount: 7.2, lockedAmount: 0 },
-          { exchange: "nobitex", asset: "TRX", freeAmount: 2500, lockedAmount: 0 },
-          { exchange: "nobitex", asset: "TON", freeAmount: 160, lockedAmount: 0 },
-          { exchange: "nobitex", asset: "XRP", freeAmount: 290, lockedAmount: 0 },
-          { exchange: "nobitex", asset: "SOL", freeAmount: 4.2, lockedAmount: 0 },
-          { exchange: "nobitex", asset: "ETH", freeAmount: 0.35, lockedAmount: 0 },
-          { exchange: "nobitex", asset: "BTC", freeAmount: 0.0092, lockedAmount: 0 },
-          { exchange: "nobitex", asset: "DOGE", freeAmount: 3400, lockedAmount: 0 },
-        ]);
-      }
+      // Do not seed paper/demo balances into exchangeBalances. That table is the
+      // read-only exchange snapshot consumed by wallet displays and risk gates.
 
       const [{ value: execCount }] = await db
         .select({ value: count() })

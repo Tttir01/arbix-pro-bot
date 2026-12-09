@@ -9,6 +9,7 @@
 - Telegram `/exec` and `/exec_confirm` are PAPER simulations only and are allowed through the command bridge; `/live` keeps the config on PAPER, while `/live_confirm` stays blocked. No Telegram command creates an exchange order. Menu labels explicitly identify PAPER auto-execution and rebalance as recommendation-only.
 - `executeMultiLegLiveOrders` is an unconditional no-network hard lock.
 - `/api/rebalance` refuses LIVE rather than labeling a simulated transfer as real; PAPER records and UI use `SIMULATED`/`PAPER-SIM-*`, with no blockchain transaction ID.
+- PAPER executions and simulated rebalances write only simulation history; they do not mutate `exchange_balances`, which is reserved for read-only exchange snapshots. New installations no longer seed fictional balances into that snapshot table, and a successful wallet sync replaces that venue's snapshot transactionally.
 - Historical `LIVE` rows with a legacy `FILLED` status are treated as unverified and excluded from verified-LIVE performance totals. Only an explicit `LIVE_VERIFIED` reconciliation marker qualifies, and no current route can create one.
 - The dashboard disables the LIVE control; mobile setup no longer offers old bridge installer commands.
 - Market ticker ingestion rejects non-finite, non-positive, and crossed quotes. Local receive age is measured with a five-second ceiling, while explicitly distinguished from exchange-provided source time.

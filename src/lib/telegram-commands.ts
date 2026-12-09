@@ -2,9 +2,8 @@ import { db } from "@/db";
 import {
   arbixConfig,
   arbixExecutions,
-  exchangeBalances,
 } from "@/db/schema";
-import { and, eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { loadArbixWorkspace } from "./workspace-data";
 import {
   answerTelegramCallbackQuery,
@@ -371,18 +370,8 @@ export async function processArbixBotCommand(
         replyText = `⛔️ شبیه‌سازی انجام نشد؛ سیگنال به‌علت تأییدنشدن تازگی منبع/L2 منتشر نشده است. محاسبات PAPER سرکوب‌شده: ${workspace.snapshot.stats.suppressedOpportunityCount}.`;
       } else {
         const execMs = Math.max(155, best.estimatedExecutionMs - 6);
-        await db
-          .update(exchangeBalances)
-          .set({
-            freeAmount: sql`GREATEST(0, ${exchangeBalances.freeAmount} + ${best.netProfitIrt})`,
-            updatedAt: new Date(),
-          })
-          .where(
-            and(
-              eq(exchangeBalances.exchange, best.exchangePrimary),
-              eq(exchangeBalances.asset, "IRT")
-            )
-          );
+        // PAPER only writes a simulation journal entry; it never mutates the
+        // read-only exchange balance snapshot.
 
         const [inserted] = await db
           .insert(arbixExecutions)
