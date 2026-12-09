@@ -160,10 +160,10 @@ export async function loadArbixWorkspace(
     IRT: 1,
     USDT: snapshot.wallexUsdtIrt.last,
   };
-  for (const row of snapshot.marketMatrix) {
-    coinIrtPriceMap[row.coin] = Math.round(
-      (row.wallexIrtBid + row.nobitexIrtBid) / 2
-    );
+  // Portfolio valuation uses indicative exchange ticker prices even when
+  // the stricter arbitrage-reporting quality gate suppresses marketMatrix.
+  for (const [coin, price] of Object.entries(snapshot.portfolioIrtPrices)) {
+    if (Number.isFinite(price) && price > 0) coinIrtPriceMap[coin] = price;
   }
 
   let wallexTotalValueIrt = 0;
