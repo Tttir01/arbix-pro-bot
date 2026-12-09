@@ -65,7 +65,7 @@ export function createNobitexApiKeyHeaders(input: {
     null,
     Buffer.from(message, "utf8"),
     loadEd25519PrivateKey(input.privateKey),
-  ).toString("base64");
+  ).toString("base64url");
 
   return {
     "Nobitex-Key": publicKey,
