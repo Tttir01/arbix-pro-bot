@@ -20,7 +20,7 @@
 - PAPER executions and simulated rebalances write only simulation history; they do not mutate `exchange_balances`, which is reserved for read-only exchange snapshots. New installations no longer seed fictional balances into that snapshot table, and a successful wallet sync replaces that venue's snapshot transactionally.
 - Historical `LIVE` rows with a legacy `FILLED` status are treated as unverified and excluded from verified-LIVE performance totals. Only an explicit `LIVE_VERIFIED` reconciliation marker qualifies, and no current route can create one.
 - The dashboard disables the LIVE control; mobile setup no longer offers old bridge installer commands.
-- Market ticker ingestion rejects non-finite, non-positive, and crossed quotes. Local receive age is measured with a five-second ceiling, while explicitly distinguished from exchange-provided source time.
+- Market ticker ingestion accepts only finite numeric values or decimal-form numeric strings, and rejects coercible non-numeric JSON types, non-positive values, and crossed quotes. Tests cover booleans, arrays, empty/whitespace strings, hexadecimal-like strings, overflow, and invalid last-price fallback. Local receive age is measured with a five-second ceiling, while explicitly distinguished from exchange-provided source time.
 - The scanner suppresses every candidate arbitrage and spread-matrix row until source timestamps and exchange-provided L2 are verified; it reports the number of internal PAPER estimates suppressed. Full ticker coverage alone cannot unlock that gate.
 
 ## Remaining project work by phase

@@ -99,6 +99,20 @@ test("quote normalization rejects missing, non-finite, non-positive, and crossed
   });
 });
 
+test("quote normalization rejects coercible non-numeric JSON values", () => {
+  assert.equal(normalizeMarketQuote([]), null);
+  assert.equal(normalizeMarketQuote({ bid: true, ask: 12, last: 11 }), null);
+  assert.equal(normalizeMarketQuote({ bid: [10], ask: 12, last: 11 }), null);
+  assert.equal(normalizeMarketQuote({ bid: "", ask: 12, last: 11 }), null);
+  assert.equal(normalizeMarketQuote({ bid: "  ", ask: 12, last: 11 }), null);
+  assert.equal(normalizeMarketQuote({ bid: "0x10", ask: 12, last: 11 }), null);
+  assert.deepEqual(normalizeMarketQuote({ bid: "10.5", ask: "12e0", last: true }), {
+    bid: 10.5,
+    ask: 12,
+    last: 11.25,
+  });
+});
+
 test("market coverage counts are bounded to supported instruments", () => {
   const quality = summarizeMarketDataQuality({
     ...allQuotesObserved,

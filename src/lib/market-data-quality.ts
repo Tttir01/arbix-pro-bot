@@ -48,19 +48,28 @@ export interface NormalizedMarketQuote {
   last: number;
 }
 
+function parseMarketNumber(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) return null;
+  const parsed = Number(text);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 export function normalizeMarketQuote(value: unknown): NormalizedMarketQuote | null {
-  if (!value || typeof value !== "object") return null;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const quote = value as Record<string, unknown>;
-  const bid = Number(quote.bid);
-  const ask = Number(quote.ask);
-  const last = Number(quote.last);
-  if (!Number.isFinite(bid) || !Number.isFinite(ask) || bid <= 0 || ask <= 0 || bid > ask) {
+  const bid = parseMarketNumber(quote.bid);
+  const ask = parseMarketNumber(quote.ask);
+  const last = parseMarketNumber(quote.last);
+  if (bid === null || ask === null || bid <= 0 || ask <= 0 || bid > ask) {
     return null;
   }
   return {
     bid,
     ask,
-    last: Number.isFinite(last) && last > 0 ? last : (bid + ask) / 2,
+    last: last !== null && last > 0 ? last : (bid + ask) / 2,
   };
 }
 
