@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: none
   id-token: write
 
 concurrency:
@@ -27,28 +27,51 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
-            echo "::error::Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID repository secret"
+          umask 077
+          if [[ ! "$TELEGRAM_BOT_TOKEN" =~ ^[0-9]{1,20}:[A-Za-z0-9_-]{20,128}$ ]] ||
+             [[ ! "$TELEGRAM_CHAT_ID" =~ ^[0-9]{1,20}$ ]]; then
+            echo "::error::Missing or invalid Telegram bot credentials"
             exit 1
           fi
+          # Keep credentials available to this shell but out of child-process environments.
+          export -n TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
 
-          TOKEN_RESPONSE="$(curl --fail --silent --show-error \
-            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=arbix-pro-telegram")"
+          telegram_api() {
+            local endpoint="$1"
+            shift
+            curl "$@" --config - <<CURL_CONFIG
+          url = "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/${endpoint}"
+          CURL_CONFIG
+          }
+
+          bridge_api() {
+            local method="$1"
+            shift
+            curl "$@" --config - <<CURL_CONFIG
+          url = "${API}"
+          request = "${method}"
+          header = "Authorization: Bearer ${OIDC_TOKEN}"
+          CURL_CONFIG
+          }
+
+          TOKEN_RESPONSE="$(curl --fail --silent --show-error --config - <<CURL_CONFIG
+          url = "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=arbix-pro-telegram"
+          header = "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}"
+          CURL_CONFIG
+          )"
           OIDC_TOKEN="$(printf '%s' "$TOKEN_RESPONSE" | jq -r '.value')"
           if [ -z "$OIDC_TOKEN" ] || [ "$OIDC_TOKEN" = "null" ]; then
             echo "::error::Could not obtain GitHub OIDC token"
             exit 1
           fi
+          unset TOKEN_RESPONSE ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           echo "::add-mask::$OIDC_TOKEN"
 
           API="https://arbix-pro-bot.onrender.com/api/telegram/bridge"
-          CURSOR_JSON="$(curl --fail --silent --show-error --retry 2 --retry-all-errors --retry-delay 4 --max-time 35 \
-            -H "Authorization: Bearer $OIDC_TOKEN" "$API")"
+          CURSOR_JSON="$(bridge_api GET --fail --silent --show-error --retry 2 --retry-all-errors --retry-delay 4 --max-time 35)"
           OFFSET="$(printf '%s' "$CURSOR_JSON" | jq -r '.lastUpdateId + 1')"
 
-          WEBHOOK_JSON="$(curl --fail --silent --show-error --max-time 15 \
-            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getWebhookInfo")"
+          WEBHOOK_JSON="$(telegram_api getWebhookInfo --fail --silent --show-error --max-time 15)"
           WEBHOOK_URL="$(printf '%s' "$WEBHOOK_JSON" | jq -r '.result.url // ""')"
           if [ -n "$WEBHOOK_URL" ]; then
             echo "Telegram webhook is configured; scheduled polling is intentionally skipped."
@@ -56,15 +79,23 @@ jobs:
           fi
 
           UPDATES_FILE="$(mktemp)"
-          curl --fail --silent --show-error --max-time 25 \
-            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getUpdates?offset=$OFFSET&limit=50&timeout=0" \
-            -o "$UPDATES_FILE"
+          trap 'rm -f "$UPDATES_FILE"' EXIT
+          if [[ ! "$OFFSET" =~ ^[0-9]{1,20}$ ]]; then
+            echo "::error::Telegram update cursor is invalid"
+            exit 1
+          fi
+          telegram_api "getUpdates?offset=${OFFSET}&limit=50&timeout=0" \
+            --fail --silent --show-error --max-time 25 -o "$UPDATES_FILE"
           if [ "$(jq -r '.ok' "$UPDATES_FILE")" != "true" ]; then
             echo "::error::Telegram getUpdates returned an error"
             exit 1
           fi
 
           HIGHEST="$(jq -r '[.result[].update_id] | max // 0' "$UPDATES_FILE")"
+          if [[ ! "$HIGHEST" =~ ^[0-9]{1,20}$ ]]; then
+            echo "::error::Telegram highest update ID is invalid"
+            exit 1
+          fi
           AUTH_UPDATES="$(jq -c --arg chat "$TELEGRAM_CHAT_ID" '
             [.result[] |
               if ((.message.chat.id? // "" | tostring) == $chat)
@@ -82,11 +113,8 @@ jobs:
 
           PAYLOAD="$(jq -cn --argjson highest "$HIGHEST" --argjson updates "$AUTH_UPDATES" \
             '{highestUpdateId:$highest,updates:$updates}')"
-          BRIDGE_RESPONSE="$(curl --fail --silent --show-error --max-time 50 \
-            -X POST "$API" \
-            -H "Authorization: Bearer $OIDC_TOKEN" \
-            -H "Content-Type: application/json" \
-            --data-binary "$PAYLOAD")"
+          BRIDGE_RESPONSE="$(bridge_api POST --fail --silent --show-error --max-time 50 \
+            -H "Content-Type: application/json" --data-binary "$PAYLOAD")"
           if [ "$(printf '%s' "$BRIDGE_RESPONSE" | jq -r '.ok')" != "true" ]; then
             echo "::error::Arbix Telegram bridge rejected the update batch"
             exit 1
@@ -95,9 +123,8 @@ jobs:
           printf '%s' "$BRIDGE_RESPONSE" | jq -c '.replies[]?' | while IFS= read -r ITEM; do
             CALLBACK_ID="$(printf '%s' "$ITEM" | jq -r '.callbackQueryId // empty')"
             if [ -n "$CALLBACK_ID" ]; then
-              curl --silent --show-error --max-time 10 \
-                -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/answerCallbackQuery" \
-                -H "Content-Type: application/json" \
+              telegram_api answerCallbackQuery --silent --show-error --max-time 10 \
+                -X POST -H "Content-Type: application/json" \
                 --data-binary "$(jq -cn --arg id "$CALLBACK_ID" '{callback_query_id:$id,text:"فرمان دریافت شد"}')" \
                 >/dev/null
             fi
@@ -106,18 +133,16 @@ jobs:
             CHAT_PAYLOAD="$(printf '%s' "$ITEM" | jq -c --arg chat "$TELEGRAM_CHAT_ID" '
               {chat_id:$chat,text:.replyText,disable_web_page_preview:true} +
               (if .inlineKeyboard then {reply_markup:{inline_keyboard:.inlineKeyboard}} else {} end)')"
-            curl --fail --silent --show-error --max-time 15 \
-              -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-              -H "Content-Type: application/json" \
+            telegram_api sendMessage --fail --silent --show-error --max-time 15 \
+              -X POST -H "Content-Type: application/json" \
               --data-binary "$CHAT_PAYLOAD" \
               >/dev/null
           done
 
-          curl --fail --silent --show-error --max-time 20 \
-            -X POST "$API" \
-            -H "Authorization: Bearer $OIDC_TOKEN" \
+          bridge_api POST --fail --silent --show-error --max-time 20 \
             -H "Content-Type: application/json" \
             --data-binary "$(jq -cn --argjson highest "$HIGHEST" '{action:"commit_cursor",highestUpdateId:$highest}')" \
             >/dev/null
+          unset OIDC_TOKEN TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID
 
           echo "Telegram poll completed. Authorized replies: $(printf '%s' "$BRIDGE_RESPONSE" | jq '.replies | length')"

@@ -23,14 +23,23 @@ jobs:
       DATABASE_URL: postgres://ci:ci@127.0.0.1:5432/ci
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup Node
-        uses: actions/setup-node@v7.2.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
       - name: Install dependencies
         run: npm ci --include=dev
+      - name: Audit full dependency tree
+        run: npm audit
+      - name: Validate Docker Compose configuration
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f .env' EXIT
+          cp .env.iran.example .env
+          POSTGRES_PASSWORD=ci-compose-validation-only docker compose -f docker-compose.iran.yml config --quiet
       - name: Safety regression tests
         run: npm run test:safety
       - name: Lint
@@ -39,6 +48,15 @@ jobs:
         run: npm run typecheck
       - name: Build
         run: npm run build
+      - name: Build Docker image without publishing
+        run: docker build --pull --tag arbix-pro-ci .
+      - name: Smoke-test the container privilege restrictions
+        run: |
+          docker run --rm --cap-drop ALL --security-opt no-new-privileges --entrypoint sh arbix-pro-ci -ec '
+            test "$(id -u)" -ne 0
+            grep -q "^CapEff:[[:space:]]*0000000000000000$" /proc/self/status
+            grep -q "^NoNewPrivs:[[:space:]]*1$" /proc/self/status
+          '
       - name: Verify production dependency set
         run: |
           npm prune --omit=dev --legacy-peer-deps

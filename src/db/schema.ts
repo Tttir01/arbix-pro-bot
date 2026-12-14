@@ -83,7 +83,9 @@ export const exchangeBalances = pgTable("exchange_balances", {
   freeAmount: doublePrecision("free_amount").notNull().default(0),
   lockedAmount: doublePrecision("locked_amount").notNull().default(0),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+}, (table) => ({
+  exchangeAssetUnique: uniqueIndex("exchange_balances_exchange_asset_uq").on(table.exchange, table.asset),
+}));
 
 export const arbixExecutions = pgTable("arbix_executions", {
   id: serial("id").primaryKey(),

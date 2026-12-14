@@ -10,6 +10,8 @@ const {
   auditOrderIntentJournal,
   createOrderIntent,
   listOrderIntentsForReconciliation,
+  MAX_ORDER_INTENT_AUDIT_EVENTS,
+  MAX_RECONCILIATION_JSON_CHARS,
   OrderEventIdempotencyConflictError,
   OrderIdempotencyConflictError,
   OrderIntentTransitionError,
@@ -278,6 +280,22 @@ test("reconciliation inventory is bounded, ordered, read-only, and excludes safe
     ]);
     assert.ok(inventory.every((intent) => intent.automaticResubmissionAllowed === false));
     assert.deepEqual(await listOrderIntentsForReconciliation(db, 1), [inventory[0]]);
+
+    await pglite.query(
+      `UPDATE live_order_queue
+       SET client_request_id = repeat('r', 200),
+           legs_json = repeat('l', 100000),
+           exchange_order_ids_json = repeat('o', 100000)
+       WHERE id = $1`,
+      [uncertain.id],
+    );
+    const boundedLegacyRow = (await listOrderIntentsForReconciliation(db, 1))[0];
+    assert.equal(boundedLegacyRow.clientRequestId, null);
+    assert.equal(boundedLegacyRow.legsJson, "null");
+    assert.equal(boundedLegacyRow.exchangeOrderIdsJson, "null");
+    assert.equal(boundedLegacyRow.journalDataTruncated, true);
+    assert.ok(boundedLegacyRow.legsJson.length <= 4);
+    assert.ok(JSON.stringify(boundedLegacyRow).length < MAX_RECONCILIATION_JSON_CHARS * 3);
     await assert.rejects(listOrderIntentsForReconciliation(db, 0), /limit must be/);
     await assert.rejects(listOrderIntentsForReconciliation(db, 201), /limit must be/);
 
@@ -474,7 +492,56 @@ test("journal audit accepts valid history and detects status drift or broken eve
       issue: "MISSING_EVENT_IDEMPOTENCY_KEY",
       eventCount: 1,
     });
+
+    const invalidKeyDraft = draft();
+    invalidKeyDraft.clientRequestId = "audit-invalid-event-key-001";
+    const { intent: invalidKey } = await createOrderIntent(db, invalidKeyDraft);
+    await pglite.query(
+      "UPDATE live_order_events SET event_idempotency_key = 'bad' WHERE queue_id = $1",
+      [invalidKey.id],
+    );
+    assert.deepEqual(await auditOrderIntentJournal(db, invalidKey.id), {
+      valid: false,
+      issue: "INVALID_EVENT_IDEMPOTENCY_KEY",
+      eventCount: 1,
+    });
+
+    const duplicateKeyDraft = draft();
+    duplicateKeyDraft.clientRequestId = "audit-duplicate-event-key-001";
+    const { intent: duplicateKey } = await createOrderIntent(db, duplicateKeyDraft);
+    await recordEvent(db, {
+      orderIntentId: duplicateKey.id,
+      eventType: "SUBMISSION_STARTED",
+      nextStatus: "SUBMITTING",
+    });
+    await pglite.exec("DROP INDEX live_order_events_idempotency_key_uq");
+    await pglite.query(
+      "UPDATE live_order_events SET event_idempotency_key = 'duplicate-key-001' WHERE queue_id = $1",
+      [duplicateKey.id],
+    );
+    assert.deepEqual(await auditOrderIntentJournal(db, duplicateKey.id), {
+      valid: false,
+      issue: "DUPLICATE_EVENT_IDEMPOTENCY_KEY",
+      eventCount: 2,
+    });
     await assert.rejects(auditOrderIntentJournal(db, 999_999), /not found/);
+
+    const largeDraft = draft();
+    largeDraft.clientRequestId = "audit-large-history-request";
+    const { intent: largeHistory } = await createOrderIntent(db, largeDraft);
+    await pglite.query(
+      `INSERT INTO live_order_events
+         (queue_id, event_type, from_status, to_status, event_idempotency_key, details_json)
+       SELECT $1, 'SYNTHETIC_TEST_EVENT', 'PREPARED', 'SUBMITTING',
+              'audit-large-' || seq::text, '{}'
+       FROM generate_series(1, $2) AS seq`,
+      [largeHistory.id, MAX_ORDER_INTENT_AUDIT_EVENTS],
+    );
+    assert.deepEqual(await auditOrderIntentJournal(db, largeHistory.id), {
+      valid: false,
+      issue: "EVENT_HISTORY_TOO_LARGE",
+      eventCount: MAX_ORDER_INTENT_AUDIT_EVENTS + 1,
+    });
   } finally {
     await pglite.close();
   }

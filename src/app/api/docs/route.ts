@@ -1,3 +1,4 @@
+import { safeErrorCategory } from "@/lib/safe-error";
 import { NextRequest, NextResponse } from "next/server";
 import fs from "fs/promises";
 import path from "path";
@@ -58,7 +59,7 @@ export async function GET(request: NextRequest) {
       readmeMd,
     });
   } catch (error) {
-    console.error("GET /api/docs error:", error);
+    console.error("GET /api/docs error:", safeErrorCategory(error));
     return NextResponse.json(
       { ok: false, error: "خطا در خواندن فایل‌های راهنما" },
       { status: 500 }

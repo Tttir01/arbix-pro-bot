@@ -29,18 +29,23 @@
 ### روش ۱: اجرا با Docker (پیشنهادی برای سرور لینوکس ایران یا Docker Desktop)
 ```bash
 cp .env.iran.example .env
-# پیش از انتشار، ARBIX_OWNER_PASSWORD و ARBIX_SESSION_SECRET را با مقادیر تصادفی و منحصربه‌فرد جایگزین کنید.
+# برای POSTGRES_PASSWORD و ARBIX_VAULT_SECRET هرکدام یک مقدار جداگانه از خروجی تصادفی قرار دهید:
+openssl rand -hex 32
+openssl rand -hex 32
+# همچنین ARBIX_OWNER_PASSWORD و ARBIX_SESSION_SECRET را با مقادیر تصادفی و منحصربه‌فرد جایگزین کنید.
 docker compose -f docker-compose.iran.yml up -d --build
 ```
-سپس داشبورد روی آدرس `http://localhost:3000` آماده است و برای ورود، رمز `ARBIX_OWNER_PASSWORD` را می‌خواهد. اسکریپت استقرار خودکار سرور ایران این دو مقدار را تولید می‌کند و رمز اولیه مالک را فقط یک‌بار در خروجی نصب نشان می‌دهد؛ آن را در جای امن ذخیره کنید. اگر `.env` از قبل وجود دارد، مقادیر پیش‌فرض را تغییر دهید.
+در اجرای محلی داشبورد روی `http://localhost:3000` آماده است و برای ورود، رمز `ARBIX_OWNER_PASSWORD` را می‌خواهد. در Compose سرور، پورت به‌طور پیش‌فرض فقط روی `127.0.0.1` منتشر می‌شود؛ کانتینر برنامه همهٔ Linux capabilities را حذف می‌کند و privilege escalation را می‌بندد. برای دسترسی بیرونی یک reverse proxy با TLS تنظیم کنید و پورت برنامه را مستقیماً روی اینترنت منتشر نکنید. فایل `.env` باید دارای `POSTGRES_PASSWORD` تصادفی و یکتای حداقل ۳۲ نویسه (فقط حروف، اعداد، `_` و `-`) باشد؛ Compose در نبود آن عمداً متوقف می‌شود و رمز پیش‌فرض ندارد. اسکریپت استقرار خودکار سرور ایران رمز دیتابیس، `ARBIX_VAULT_SECRET`، کلیدهای نشست/گاوصندوق و رمز مالک را تولید می‌کند و رمز اولیه مالک را فقط یک‌بار در خروجی نصب نشان می‌دهد؛ آن را در جای امن ذخیره کنید. مقدار `ARBIX_VAULT_SECRET` را پس از نصب ثابت و پشتیبان‌گیری امن کنید؛ تغییر آن داده‌های رمز‌شدهٔ قبلی را غیرقابل‌خواندن می‌کند. نصب‌های قدیمی که از کلید پیش‌فرض/قابل‌حدس استفاده می‌کردند باید اسرار ذخیره‌شده را پس از تنظیم کلید جدید دوباره وارد کنند. اگر `.env` از قبل وجود دارد، رمز دیتابیس و کلید گاوصندوق ناامن یا خالی را جایگزین کنید؛ مقادیر نمونهٔ قدیمی برای مالک/نشست نیز رد می‌شوند و باید با اسرار یکتا جایگزین شوند. برای دیتابیس موجود، تغییر `POSTGRES_PASSWORD` در `.env` به‌تنهایی رمز نقش PostgreSQL را عوض نمی‌کند؛ volume را حذف نکنید. پس از تهیهٔ پشتیبان، با `docker compose -f docker-compose.iran.yml exec -it postgres psql -U postgres -d app_db` وارد psql شوید، تاریخچه را با `\set HISTFILE /dev/null` غیرفعال کنید، سپس `ALTER ROLE postgres WITH PASSWORD 'REPLACE_WITH_THE_NEW_64_CHAR_HEX_PASSWORD';` را اجرا کنید. همان مقدار جدید را در `.env` بگذارید و سرویس برنامه را restart کنید.
 
-> **امنیت:** بدون تنظیم `ARBIX_OWNER_PASSWORD` و یک `ARBIX_SESSION_SECRET` تصادفی با حداقل ۳۲ بایت و رمز مالک ۱۶ نویسه یا بیشتر، ورود فعال نمی‌شود و داشبورد/APIهای مدیریتی دسترسی نمی‌دهند. برای استقرار عمومی از HTTPS استفاده کنید. تغییر `ARBIX_SESSION_SECRET` نشست‌های قبلی را باطل می‌کند. مسیرهای webhook تلگرام فقط با `ARBIX_TELEGRAM_WEBHOOK_SECRET` تصادفیِ ۳۲ تا ۲۵۶ نویسه (فقط حروف، عدد، `_` و `-`) و یکسان با `secret_token` تنظیم‌شده در Telegram Bot API پذیرفته می‌شوند. برای پاسخ فوری دکمه‌های inline، این secret و URL عمومی HTTPS برنامه (`RENDER_EXTERNAL_URL` یا `NEXT_PUBLIC_APP_URL`) را در محیط سرور تنظیم کنید، تنظیمات Bot Token و Chat ID را ذخیره کنید و از داشبورد «فعال‌سازی پاسخ فوری دکمه‌های تلگرام» را بزنید. بدون webhook، GitHub poller ممکن است تا ۵ دقیقه تأخیر داشته باشد.
+> **امنیت:** بدون تنظیم `ARBIX_OWNER_PASSWORD` و یک `ARBIX_SESSION_SECRET` تصادفی با حداقل ۳۲ بایت و رمز مالک ۱۶ نویسه یا بیشتر، ورود فعال نمی‌شود و داشبورد/APIهای مدیریتی دسترسی نمی‌دهند. برای استقرار عمومی از HTTPS استفاده کنید. تغییر `ARBIX_SESSION_SECRET` نشست‌های قبلی را باطل می‌کند. مسیرهای webhook تلگرام فقط با `ARBIX_TELEGRAM_WEBHOOK_SECRET` تصادفیِ ۳۲ تا ۲۵۶ نویسه (فقط حروف، عدد، `_` و `-`) و یکسان با `secret_token` تنظیم‌شده در Telegram Bot API پذیرفته می‌شوند. برای پاسخ فوری دکمه‌های inline، این secret و origin عمومی HTTPS برنامه (فقط scheme و میزبان، بدون مسیر/query/fragment؛ `RENDER_EXTERNAL_URL` یا `NEXT_PUBLIC_APP_URL`) را در محیط سرور تنظیم کنید، تنظیمات Bot Token و Chat ID را ذخیره کنید و از داشبورد «فعال‌سازی پاسخ فوری دکمه‌های تلگرام» را بزنید. همین origin عمومی HTTPS برای ساخت اسکریپت نصب عمومی نیز لازم است؛ installer به Host header ورودی اعتماد نمی‌کند. ساخت بستهٔ عمومی به یک job هم‌زمان در هر process و حداکثر ۲۰ MiB محدود است. بدون webhook، GitHub poller ممکن است تا ۵ دقیقه تأخیر داشته باشد.
 
-### روش ۲: اجرای مستقیم با Node.js (نسخه ۱۸ به بالا)
+### روش ۲: اجرای مستقیم با Node.js (نسخهٔ 22 یا بالاتر)
 ```bash
 npm install --legacy-peer-deps
+export DATABASE_URL='postgresql://USER:PASSWORD@DB_HOST:5432/DB_NAME'
 export ARBIX_OWNER_PASSWORD='یک-رمز-منحصربه‌فرد-بلند-و-تصادفی'
 export ARBIX_SESSION_SECRET="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
+export ARBIX_VAULT_SECRET="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")" # کلید را امن ذخیره کنید؛ برای راه‌اندازی مجدد عوض نکنید
 npx drizzle-kit push
 npm run build
 npm run start

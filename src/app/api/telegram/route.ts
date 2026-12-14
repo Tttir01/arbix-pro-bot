@@ -1,3 +1,4 @@
+import { safeErrorCategory } from "@/lib/safe-error";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { arbixConfig, arbixExecutions } from "@/db/schema";
@@ -11,15 +12,84 @@ import {
 import { registerTelegramWebhook } from "@/lib/telegram-webhook";
 import { buildArbixTelegramReport } from "@/lib/format";
 import { processArbixBotCommand } from "@/lib/telegram-commands";
-import { encryptSecret, resolveEffectiveCredentials } from "@/lib/vault";
+import { encryptSecret, isVaultKeyConfigured, resolveEffectiveCredentials } from "@/lib/vault";
+import { normalizeHttpsOrigin } from "@/lib/config-validation";
+import { readBoundedJson } from "@/lib/bounded-json";
+import { isSafeConfigIrtAmount } from "@/lib/config-validation";
+import { MIN_EXCHANGE_CAPITAL_IRT } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
+  const parsedBody = await readBoundedJson(request, 64 * 1024);
+  if (!parsedBody.ok) {
+    const tooLarge = parsedBody.reason === "too_large";
+    return NextResponse.json(
+      { ok: false, code: tooLarge ? "TELEGRAM_BODY_TOO_LARGE" : "INVALID_TELEGRAM_BODY" },
+      { status: tooLarge ? 413 : 400, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+  const bodyValue = parsedBody.value;
+  if (!bodyValue || typeof bodyValue !== "object" || Array.isArray(bodyValue)) {
+    return NextResponse.json(
+      { ok: false, code: "INVALID_TELEGRAM_BODY" },
+      { status: 400, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+  const body = bodyValue as Record<string, unknown>;
+  const action = typeof body.action === "string" ? body.action : "";
+  const supportedActions = new Set([
+    "register_webhook",
+    "verify",
+    "auto_detect_chat_id",
+    "send_execution_report",
+    "send_sample_ltc",
+    "bot_command",
+    "send_daily_summary",
+  ]);
+  if (!supportedActions.has(action)) {
+    return NextResponse.json(
+      { ok: false, code: "INVALID_TELEGRAM_ACTION" },
+      { status: 400, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+  if (action === "send_execution_report" &&
+    (typeof body.executionId !== "number" || !Number.isSafeInteger(body.executionId) || body.executionId < 1)) {
+    return NextResponse.json(
+      { ok: false, code: "INVALID_EXECUTION_ID" },
+      { status: 400, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+  if (action === "bot_command" &&
+    (typeof body.command !== "string" || !body.command.trim() || body.command.length > 4_000)) {
+    return NextResponse.json(
+      { ok: false, code: "INVALID_TELEGRAM_COMMAND" },
+      { status: 400, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+  for (const field of ["botToken", "chatId"] as const) {
+    if (Object.hasOwn(body, field) &&
+      (typeof body[field] !== "string" || body[field].length > 512)) {
+      return NextResponse.json(
+        { ok: false, code: "INVALID_TELEGRAM_CREDENTIAL_INPUT" },
+        { status: 400, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+  }
+
+  if (action === "auto_detect_chat_id" && !isVaultKeyConfigured()) {
+    return NextResponse.json(
+      {
+        ok: false,
+        code: "VAULT_KEY_NOT_CONFIGURED",
+        error: "برای ذخیرهٔ امن Chat ID، یک ARBIX_VAULT_SECRET تصادفی و منحصربه‌فرد با حداقل ۳۲ بایت تنظیم کنید.",
+      },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
   try {
     await ensureArbixSeeded();
-    const body = await request.json();
-    const action = String(body.action || "");
     const [cfg] = await db.select().from(arbixConfig).limit(1);
     const creds = resolveEffectiveCredentials(cfg);
 
@@ -104,7 +174,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === "send_execution_report") {
-      const executionId = Number(body.executionId);
+      const executionId = body.executionId as number;
       const [exec] = await db
         .select()
         .from(arbixExecutions)
@@ -155,6 +225,12 @@ export async function POST(request: NextRequest) {
 
     if (action === "send_sample_ltc") {
       const activeCap = cfg?.defaultCapitalIrt ?? 100_000;
+      if (!isSafeConfigIrtAmount(activeCap, MIN_EXCHANGE_CAPITAL_IRT)) {
+        return NextResponse.json(
+          { ok: false, code: "INVALID_STORED_CONFIG", error: "مقدار سرمایهٔ ذخیره‌شده معتبر نیست." },
+          { status: 503, headers: { "Cache-Control": "no-store" } },
+        );
+      }
       const sampleFee = Math.round(activeCap * 0.0053);
       const sampleSlip = Math.max(5, Math.round(activeCap * 0.00018));
       const sampleNet = Math.round(activeCap * 0.0046);
@@ -187,15 +263,11 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === "bot_command") {
-      const proto = request.headers.get("x-forwarded-proto") || "https";
-      const host =
-        request.headers.get("x-forwarded-host") ||
-        request.headers.get("host") ||
-        "";
-      const publicUrl =
-        host && !host.includes("127.0.0.1") && !host.includes("localhost")
-          ? `${proto}://${host}`
-          : undefined;
+      // Never derive Telegram Mini-App links from request Host/forwarded headers;
+      // they are client-controlled and could inject a phishing URL into owner chats.
+      const publicUrl = normalizeHttpsOrigin(
+        process.env.RENDER_EXTERNAL_URL || process.env.NEXT_PUBLIC_APP_URL,
+      ) ?? undefined;
 
       const command = String(body.command || "/help");
       const cmdResult = await processArbixBotCommand(command, publicUrl);
@@ -220,7 +292,7 @@ export async function POST(request: NextRequest) {
       { status: 400 }
     );
   } catch (error) {
-    console.error("POST /api/telegram error:", error);
+    console.error("POST /api/telegram error:", safeErrorCategory(error));
     return NextResponse.json(
       { ok: false, error: "خطا در سرویس تلگرام" },
       { status: 500 }

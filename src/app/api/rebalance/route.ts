@@ -1,3 +1,4 @@
+import { safeErrorCategory } from "@/lib/safe-error";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import {
@@ -9,13 +10,42 @@ import { and, eq } from "drizzle-orm";
 import { ensureArbixSeeded } from "@/lib/seed";
 import { buildArbixRebalanceReport } from "@/lib/format";
 import { dispatchTelegramMessage } from "@/lib/telegram";
+import { parseRebalanceBody } from "./body";
+import {
+  normalizeRebalanceSimulationInput,
+  parseRebalanceTransferId,
+} from "@/lib/rebalance-validation";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
+  const parsedBody = await parseRebalanceBody(request);
+  if ("response" in parsedBody) return parsedBody.response;
+  const normalizedInput = normalizeRebalanceSimulationInput(parsedBody.body);
+  if (!normalizedInput.ok) {
+    return NextResponse.json(
+      {
+        ok: false,
+        code: "INVALID_REBALANCE_INPUT",
+        error: `مقدار فیلد ${normalizedInput.field} معتبر نیست.`,
+      },
+      { status: 400, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+  const {
+    fromExchange,
+    asset,
+    amount,
+    network,
+    networkFeeAsset,
+    networkFeeIrt,
+    estimatedMinutes,
+    instantSettle,
+  } = normalizedInput.value;
+  const toExchange = fromExchange === "wallex" ? "nobitex" : "wallex";
+
   try {
     await ensureArbixSeeded();
-    const body = await request.json();
 
     const [cfg] = await db.select().from(arbixConfig).limit(1);
     const mode = cfg?.tradingMode === "LIVE" ? "LIVE" : "PAPER";
@@ -23,24 +53,6 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         { ok: false, code: "LIVE_EXECUTION_LOCKED", error: "توازن دارایی در این نسخه فقط شبیه‌سازی PAPER است؛ هیچ انتقال واقعی انجام نشد." },
         { status: 403, headers: { "Cache-Control": "no-store" } },
-      );
-    }
-
-    const fromExchange =
-      body.fromExchange === "nobitex" ? "nobitex" : "wallex";
-    const toExchange = fromExchange === "wallex" ? "nobitex" : "wallex";
-    const asset = String(body.asset || "USDT").toUpperCase();
-    const amount = Number(body.amount) || 0;
-    const network = String(body.network || "TRC20");
-    const networkFeeAsset = Math.max(0, Number(body.networkFeeAsset) || 0);
-    const networkFeeIrt = Math.max(0, Math.round(Number(body.networkFeeIrt) || 0));
-    const estimatedMinutes = Math.max(1, Math.round(Number(body.estimatedMinutes) || 2));
-    const instantSettle = body.instantSettle !== false;
-
-    if (amount <= 0) {
-      return NextResponse.json(
-        { ok: false, error: "مقدار انتقال باید بزرگ‌تر از صفر باشد." },
-        { status: 400 }
       );
     }
 
@@ -117,7 +129,7 @@ export async function POST(request: NextRequest) {
       reportText,
     });
   } catch (error) {
-    console.error("POST /api/rebalance error:", error);
+    console.error("POST /api/rebalance error:", safeErrorCategory(error));
     return NextResponse.json(
       { ok: false, error: "خطا در ثبت انتقال توازن موجودی" },
       { status: 500 }
@@ -126,10 +138,19 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  const parsedBody = await parseRebalanceBody(request);
+  if ("response" in parsedBody) return parsedBody.response;
+  const body = parsedBody.body;
+  const id = parseRebalanceTransferId(body.id);
+  if (id === null) {
+    return NextResponse.json(
+      { ok: false, code: "INVALID_REBALANCE_ID", error: "شناسهٔ انتقال معتبر نیست." },
+      { status: 400, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
   try {
     await ensureArbixSeeded();
-    const body = await request.json();
-    const id = Number(body.id);
     const [cfg] = await db.select().from(arbixConfig).limit(1);
     if (cfg?.tradingMode === "LIVE") {
       return NextResponse.json(
@@ -166,7 +187,7 @@ export async function PATCH(request: NextRequest) {
 
     return NextResponse.json({ ok: true, transfer: updated });
   } catch (error) {
-    console.error("PATCH /api/rebalance error:", error);
+    console.error("PATCH /api/rebalance error:", safeErrorCategory(error));
     return NextResponse.json(
       { ok: false, error: "خطا در تأیید نهایی انتقال" },
       { status: 500 }

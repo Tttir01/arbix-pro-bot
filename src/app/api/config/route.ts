@@ -1,3 +1,5 @@
+import { safeErrorCategory } from "@/lib/safe-error";
+import { readBoundedBytes } from "@/lib/bounded-json";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { arbixCoinRules, arbixConfig } from "@/db/schema";
@@ -5,14 +7,77 @@ import { eq } from "drizzle-orm";
 import { ensureArbixSeeded } from "@/lib/seed";
 import { dispatchTelegramMessage } from "@/lib/telegram";
 import { MIN_EXCHANGE_CAPITAL_IRT } from "@/lib/format";
-import { encryptSecret, maskChatId } from "@/lib/vault";
+import { encryptSecret, isVaultKeyConfigured, maskChatId } from "@/lib/vault";
 import { getConfigPatchLockReason } from "@/lib/live-safety";
+import {
+  getInvalidConfigNumericField,
+  getInvalidConfigSecretField,
+  getInvalidConfigUrlField,
+  normalizeHttpsBaseUrl,
+  isSafeConfigCooldown,
+  isSafeConfigIrtAmount,
+  isSafeConfigPercent,
+} from "@/lib/config-validation";
 
 export const dynamic = "force-dynamic";
 
-export async function PATCH(request: NextRequest) {
+const MAX_CONFIG_REQUEST_BYTES = 64 * 1024;
+
+async function readBoundedConfigBody(request: Request): Promise<string | null> {
+  const result = await readBoundedBytes(request, MAX_CONFIG_REQUEST_BYTES);
+  if (!result.ok) return result.reason === "too_large" ? null : "";
+  return new TextDecoder("utf-8", { fatal: true }).decode(result.bytes);
+}
+
+interface ConfigPatchDependencies {
+  database: typeof db;
+  ensureSeeded: typeof ensureArbixSeeded;
+  dispatchTelegram: typeof dispatchTelegramMessage;
+}
+
+export async function configPatch(
+  request: NextRequest,
+  { database, ensureSeeded, dispatchTelegram }: ConfigPatchDependencies = {
+    database: db,
+    ensureSeeded: ensureArbixSeeded,
+    dispatchTelegram: dispatchTelegramMessage,
+  },
+) {
   try {
-    const body = await request.json();
+    const contentLength = request.headers.get("content-length");
+    if (
+      contentLength &&
+      /^\d+$/.test(contentLength) &&
+      Number(contentLength) > MAX_CONFIG_REQUEST_BYTES
+    ) {
+      return NextResponse.json(
+        { ok: false, code: "CONFIG_BODY_TOO_LARGE", error: "حجم درخواست تنظیمات بیش از حد مجاز است." },
+        { status: 413, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
+    let body: Record<string, unknown>;
+    try {
+      const rawBody = await readBoundedConfigBody(request);
+      if (rawBody === null) {
+        return NextResponse.json(
+          { ok: false, code: "CONFIG_BODY_TOO_LARGE", error: "حجم درخواست تنظیمات بیش از حد مجاز است." },
+          { status: 413, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+      body = JSON.parse(rawBody);
+    } catch {
+      return NextResponse.json(
+        { ok: false, code: "INVALID_CONFIG_BODY", error: "درخواست JSON تنظیمات معتبر نیست." },
+        { status: 400, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return NextResponse.json(
+        { ok: false, code: "INVALID_CONFIG_BODY", error: "بدنهٔ تنظیمات باید یک شیء JSON باشد." },
+        { status: 400, headers: { "Cache-Control": "no-store" } },
+      );
+    }
     const lockReason = getConfigPatchLockReason(body);
     if (lockReason) {
       return NextResponse.json(
@@ -28,8 +93,58 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
-    await ensureArbixSeeded();
-    const [existing] = await db.select().from(arbixConfig).limit(1);
+    const invalidSecretField = getInvalidConfigSecretField(body);
+    if (invalidSecretField) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: "INVALID_CONFIG_SECRET",
+          error: `مقدار محرمانهٔ تنظیم ${invalidSecretField} از نوع یا طول مجاز خارج است.`,
+        },
+        { status: 400, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
+    const invalidNumericField = getInvalidConfigNumericField(body, MIN_EXCHANGE_CAPITAL_IRT);
+    if (invalidNumericField) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: "INVALID_CONFIG_NUMBER",
+          error: `مقدار عددی تنظیم ${invalidNumericField} معتبر نیست.`,
+        },
+        { status: 400, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
+    const invalidUrlField = getInvalidConfigUrlField(body);
+    if (invalidUrlField) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: "INVALID_CONFIG_URL",
+          error: `نشانی تنظیم ${invalidUrlField} باید یک URL پایهٔ HTTPS معتبر و بدون query یا اطلاعات ورود باشد.`,
+        },
+        { status: 400, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
+    const hasSecretInput = ["wallexApiKey", "nobitexApiToken", "telegramBotToken", "telegramChatId"].some(
+      (field) => typeof body[field] === "string" && (body[field] as string).trim().length > 0,
+    );
+    if (hasSecretInput && !isVaultKeyConfigured()) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: "VAULT_KEY_NOT_CONFIGURED",
+          error: "برای ذخیرهٔ امن اسرار، یک ARBIX_VAULT_SECRET تصادفی و منحصربه‌فرد با حداقل ۳۲ بایت در محیط سرور تنظیم کنید.",
+        },
+        { status: 503, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
+    await ensureSeeded();
+    const [existing] = await database.select().from(arbixConfig).limit(1);
 
     if (!existing) {
       return NextResponse.json(
@@ -46,11 +161,7 @@ export async function PATCH(request: NextRequest) {
       patch.tradingMode = "PAPER";
     }
 
-    if (
-      typeof body.defaultCapitalIrt === "number" &&
-      Number.isFinite(body.defaultCapitalIrt) &&
-      body.defaultCapitalIrt >= MIN_EXCHANGE_CAPITAL_IRT
-    ) {
+    if (isSafeConfigIrtAmount(body.defaultCapitalIrt, MIN_EXCHANGE_CAPITAL_IRT)) {
       patch.defaultCapitalIrt = Math.round(body.defaultCapitalIrt);
     }
 
@@ -60,24 +171,21 @@ export async function PATCH(request: NextRequest) {
     if (typeof body.autoCompoundProfits === "boolean") {
       patch.autoCompoundProfits = body.autoCompoundProfits;
     }
-    if (
-      typeof body.spikeAlertThresholdPct === "number" &&
-      body.spikeAlertThresholdPct >= 0.1
-    ) {
+    if (isSafeConfigPercent(body.spikeAlertThresholdPct, 0.1)) {
       patch.spikeAlertThresholdPct = body.spikeAlertThresholdPct;
     }
 
     if (body.resetAllCoinCapitals === true) {
-      await db
+      await database
         .update(arbixCoinRules)
         .set({ customCapitalIrt: 0, updatedAt: new Date() });
       patch.syncCoinCapitalsToGlobal = true;
     }
 
-    if (typeof body.minNetProfitPct === "number") {
+    if (isSafeConfigPercent(body.minNetProfitPct)) {
       patch.minNetProfitPct = body.minNetProfitPct;
     }
-    if (typeof body.maxSlippagePct === "number") {
+    if (isSafeConfigPercent(body.maxSlippagePct)) {
       patch.maxSlippagePct = body.maxSlippagePct;
     }
     if (typeof body.autoExecuteEnabled === "boolean") {
@@ -92,16 +200,16 @@ export async function PATCH(request: NextRequest) {
     if (typeof body.enableTwoWay === "boolean") {
       patch.enableTwoWay = body.enableTwoWay;
     }
-    if (typeof body.wallexIrtFeePct === "number" && body.wallexIrtFeePct >= 0) {
+    if (isSafeConfigPercent(body.wallexIrtFeePct)) {
       patch.wallexIrtFeePct = body.wallexIrtFeePct;
     }
-    if (typeof body.wallexUsdtFeePct === "number" && body.wallexUsdtFeePct >= 0) {
+    if (isSafeConfigPercent(body.wallexUsdtFeePct)) {
       patch.wallexUsdtFeePct = body.wallexUsdtFeePct;
     }
-    if (typeof body.nobitexIrtFeePct === "number" && body.nobitexIrtFeePct >= 0) {
+    if (isSafeConfigPercent(body.nobitexIrtFeePct)) {
       patch.nobitexIrtFeePct = body.nobitexIrtFeePct;
     }
-    if (typeof body.nobitexUsdtFeePct === "number" && body.nobitexUsdtFeePct >= 0) {
+    if (isSafeConfigPercent(body.nobitexUsdtFeePct)) {
       patch.nobitexUsdtFeePct = body.nobitexUsdtFeePct;
     }
 
@@ -170,32 +278,23 @@ export async function PATCH(request: NextRequest) {
         patch.autoExecuteEnabled = false;
       }
     }
-    if (typeof body.dailyMaxLossIrt === "number" && body.dailyMaxLossIrt >= 5_000) {
+    if (isSafeConfigIrtAmount(body.dailyMaxLossIrt, 5_000)) {
       patch.dailyMaxLossIrt = Math.round(body.dailyMaxLossIrt);
     }
-    if (
-      typeof body.maxOrderCapitalIrt === "number" &&
-      body.maxOrderCapitalIrt >= MIN_EXCHANGE_CAPITAL_IRT
-    ) {
+    if (isSafeConfigIrtAmount(body.maxOrderCapitalIrt, MIN_EXCHANGE_CAPITAL_IRT)) {
       patch.maxOrderCapitalIrt = Math.round(body.maxOrderCapitalIrt);
     }
-    if (typeof body.cooldownSeconds === "number" && body.cooldownSeconds >= 2) {
+    if (isSafeConfigCooldown(body.cooldownSeconds)) {
       patch.cooldownSeconds = Math.round(body.cooldownSeconds);
     }
-    if (typeof body.wallexBaseUrl === "string" && body.wallexBaseUrl.startsWith("http")) {
-      patch.wallexBaseUrl = body.wallexBaseUrl.trim();
-    }
-    if (typeof body.nobitexBaseUrl === "string" && body.nobitexBaseUrl.startsWith("http")) {
-      patch.nobitexBaseUrl = body.nobitexBaseUrl.trim();
-    }
-    if (
-      typeof body.telegramApiBaseUrl === "string" &&
-      body.telegramApiBaseUrl.startsWith("http")
-    ) {
-      patch.telegramApiBaseUrl = body.telegramApiBaseUrl.trim().replace(/\/+$/, "");
-    }
+    const wallexBaseUrl = normalizeHttpsBaseUrl(body.wallexBaseUrl);
+    if (wallexBaseUrl) patch.wallexBaseUrl = wallexBaseUrl;
+    const nobitexBaseUrl = normalizeHttpsBaseUrl(body.nobitexBaseUrl);
+    if (nobitexBaseUrl) patch.nobitexBaseUrl = nobitexBaseUrl;
+    const telegramApiBaseUrl = normalizeHttpsBaseUrl(body.telegramApiBaseUrl);
+    if (telegramApiBaseUrl) patch.telegramApiBaseUrl = telegramApiBaseUrl;
 
-    await db
+    await database
       .update(arbixConfig)
       .set(patch)
       .where(eq(arbixConfig.id, existing.id));
@@ -216,7 +315,7 @@ export async function PATCH(request: NextRequest) {
             `سپر توقف اضطراری غیرفعال شد و سامانه آماده ثبت سفارش است.`,
           ].join("\n");
 
-      await dispatchTelegramMessage({
+      await dispatchTelegram({
         text: alertText,
         botToken: patch.telegramBotToken ?? existing.telegramBotToken,
         chatId: patch.telegramChatId ?? existing.telegramChatId,
@@ -228,10 +327,14 @@ export async function PATCH(request: NextRequest) {
       telegramChatIdMasked: newlySavedChatIdMasked,
     });
   } catch (error) {
-    console.error("PATCH /api/config error:", error);
+    console.error("PATCH /api/config error:", safeErrorCategory(error));
     return NextResponse.json(
       { ok: false, error: "خطا در ذخیره تنظیمات Arbix Pro" },
       { status: 500 }
     );
   }
+}
+
+export async function PATCH(request: NextRequest) {
+  return configPatch(request);
 }

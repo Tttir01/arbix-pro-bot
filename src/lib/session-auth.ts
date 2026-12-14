@@ -3,6 +3,9 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 export const OWNER_SESSION_COOKIE = "arbix_owner_session";
 export const OWNER_SESSION_TTL_SECONDS = 12 * 60 * 60;
 
+const DEMO_OWNER_PASSWORD = "change-this-to-a-long-unique-owner-password";
+const DEMO_SESSION_SECRET = "change-this-to-a-random-session-signing-secret-minimum-32-chars";
+
 interface SessionPayload {
   version: 1;
   expiresAt: number;
@@ -11,20 +14,25 @@ interface SessionPayload {
 
 function sessionSecret(): string | null {
   const secret = process.env.ARBIX_SESSION_SECRET ?? "";
-  return Buffer.byteLength(secret, "utf8") >= 32 ? secret : null;
+  return Buffer.byteLength(secret, "utf8") >= 32 && secret !== DEMO_SESSION_SECRET ? secret : null;
 }
 
 function signature(payload: string, secret: string): string {
   return createHmac("sha256", secret).update(payload).digest("base64url");
 }
 
+function ownerPassword(): string {
+  const password = process.env.ARBIX_OWNER_PASSWORD ?? "";
+  return password.length >= 16 && password !== DEMO_OWNER_PASSWORD ? password : "";
+}
+
 export function ownerPasswordIsConfigured(): boolean {
-  return (process.env.ARBIX_OWNER_PASSWORD?.length ?? 0) >= 16 && Boolean(sessionSecret());
+  return Boolean(ownerPassword() && sessionSecret());
 }
 
 export function verifyOwnerPassword(candidate: string): boolean {
-  const expected = process.env.ARBIX_OWNER_PASSWORD ?? "";
-  if (expected.length < 16 || !sessionSecret() || candidate.length > 1024) return false;
+  const expected = ownerPassword();
+  if (!expected || !sessionSecret() || candidate.length > 1024) return false;
   const expectedDigest = createHmac("sha256", "arbix-owner-password-check")
     .update(expected)
     .digest();
@@ -36,7 +44,7 @@ export function verifyOwnerPassword(candidate: string): boolean {
 
 export function createOwnerSessionToken(now = Date.now()): string | null {
   const secret = sessionSecret();
-  if (!secret || (process.env.ARBIX_OWNER_PASSWORD?.length ?? 0) < 16) return null;
+  if (!secret || !ownerPassword()) return null;
 
   const payload: SessionPayload = {
     version: 1,
@@ -49,7 +57,7 @@ export function createOwnerSessionToken(now = Date.now()): string | null {
 
 export function isValidOwnerSessionToken(token: string | undefined, now = Date.now()): boolean {
   const secret = sessionSecret();
-  if (!secret || (process.env.ARBIX_OWNER_PASSWORD?.length ?? 0) < 16 || !token || token.length > 1024) {
+  if (!secret || !ownerPassword() || !token || token.length > 1024) {
     return false;
   }
 

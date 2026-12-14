@@ -46,6 +46,7 @@ import { IranBridgeModal } from "./IranBridgeModal";
 import { SystemHealthAndBrowserRelay } from "./SystemHealthAndBrowserRelay";
 import { ExecutionPreviewModal } from "./ExecutionPreviewModal";
 import { ExecutionJournalPanel } from "./ExecutionJournalPanel";
+import { OrderIntentSafetyPanel } from "./OrderIntentSafetyPanel";
 import { WalletsAndConfigPanel } from "./WalletsAndConfigPanel";
 import { BacktestAndSimulatorPanel } from "./BacktestAndSimulatorPanel";
 import { RebalanceAndCoinRulesPanel } from "./RebalanceAndCoinRulesPanel";
@@ -1483,12 +1484,15 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
 
         {/* TAB 4: EXECUTION JOURNAL & PNL CURVE */}
         {activeTab === "journal" && (
-          <ExecutionJournalPanel
-            executions={data.executions}
-            strategyBreakdown={data.summary.strategyBreakdown}
-            onRefresh={() => refreshWorkspace()}
-            onShowToast={showToast}
-          />
+          <div className="space-y-6">
+            <ExecutionJournalPanel
+              executions={data.executions}
+              strategyBreakdown={data.summary.strategyBreakdown}
+              onRefresh={() => refreshWorkspace()}
+              onShowToast={showToast}
+            />
+            <OrderIntentSafetyPanel onShowToast={showToast} />
+          </div>
         )}
 
         {/* TAB 4: WALLETS, API KEYS, DIAGNOSTICS & TELEGRAM CONFIG */}

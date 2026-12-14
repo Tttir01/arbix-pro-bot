@@ -1,3 +1,4 @@
+import { safeErrorCategory } from "@/lib/safe-error";
 import { NextResponse } from "next/server";
 import { execFile } from "child_process";
 import { promisify } from "util";
@@ -38,22 +39,74 @@ async function settings() {
   return await chrome.storage.local.get(["bridgeToken", "wallexKey", "nobitexToken"]);
 }
 
+async function readJsonBounded(response, maxBytes = 1024 * 1024) {
+  const length = response.headers.get("content-length");
+  if (length && /^\\d+$/.test(length) && Number(length) > maxBytes) throw new Error("Response too large");
+  if (!response.body) throw new Error("Empty response");
+  const reader = response.body.getReader();
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    void reader.cancel().catch(() => {});
+  }, 15000);
+  let bytes = new Uint8Array(Math.min(maxBytes, 1024));
+  let total = 0;
+  try {
+    while (true) {
+      const part = await reader.read();
+      if (part.done) break;
+      if (part.value.byteLength > maxBytes - total) {
+        try { await reader.cancel(); } catch {}
+        throw new Error("Response too large");
+      }
+      const required = total + part.value.byteLength;
+      if (required > bytes.byteLength) {
+        let capacity = bytes.byteLength;
+        while (capacity < required) capacity = Math.min(maxBytes, capacity * 2);
+        const grown = new Uint8Array(capacity);
+        grown.set(bytes.subarray(0, total));
+        bytes = grown;
+      }
+      bytes.set(part.value, total);
+      total = required;
+    }
+    if (timedOut) throw new Error("Response timed out");
+  } finally {
+    clearTimeout(timeout);
+    reader.releaseLock();
+  }
+  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, total)));
+}
+
+function safeAmount(value, divisor = 1) {
+  if (typeof value !== "number" && (typeof value !== "string" || !/^(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?$/.test(value))) return null;
+  const amount = Number(value) / divisor;
+  return Number.isFinite(amount) && amount >= 0 && amount <= Number.MAX_SAFE_INTEGER ? amount : null;
+}
+
 async function readWallex(key) {
   if (!key) return [];
   const res = await fetch(WALLEX_URL, {
     method: "GET",
     headers: { "X-API-Key": key, "Accept": "application/json" },
-    cache: "no-store"
+    redirect: "error",
+    cache: "no-store",
+    signal: AbortSignal.timeout(10_000)
   });
   if (!res.ok) throw new Error("Wallex HTTP " + res.status);
-  const data = await res.json();
-  const map = data?.result?.balances || {};
-  return Object.entries(map).map(([asset, v]) => ({
-    exchange: "wallex",
-    asset: asset.toUpperCase() === "TMN" ? "IRT" : asset.toUpperCase(),
-    free: Number(v?.value ?? 0),
-    locked: Number(v?.locked ?? 0)
-  })).filter(x => Number.isFinite(x.free) && x.free >= 0 && Number.isFinite(x.locked) && x.locked >= 0);
+  const data = await readJsonBounded(res);
+  const map = data?.result?.balances;
+  if (!map || typeof map !== "object" || Array.isArray(map) || Object.keys(map).length > 500) throw new Error("Invalid Wallex balance map");
+  const seen = new Set();
+  return Object.entries(map).map(([rawAsset, value]) => {
+    const asset = rawAsset.toUpperCase() === "TMN" ? "IRT" : rawAsset.toUpperCase();
+    if (!value || typeof value !== "object" || value.value === undefined) throw new Error("Invalid Wallex balance entry");
+    const free = safeAmount(value.value);
+    const locked = value.locked === undefined ? 0 : safeAmount(value.locked);
+    if (!/^[A-Z0-9]{2,15}$/.test(asset) || free === null || locked === null || seen.has(asset)) throw new Error("Invalid or duplicate Wallex balance entry");
+    seen.add(asset);
+    return { exchange: "wallex", asset, free, locked };
+  });
 }
 
 async function readNobitex(token) {
@@ -61,20 +114,25 @@ async function readNobitex(token) {
   const res = await fetch(NOBITEX_URL, {
     method: "GET",
     headers: { "Authorization": "Token " + token, "Accept": "application/json" },
-    cache: "no-store"
+    redirect: "error",
+    cache: "no-store",
+    signal: AbortSignal.timeout(10_000)
   });
   if (!res.ok) throw new Error("Nobitex HTTP " + res.status);
-  const data = await res.json();
-  return (data?.wallets || []).map(w => {
-    const cur = String(w.currency || "").toUpperCase();
-    const div = cur === "RLS" ? 10 : 1;
-    return {
-      exchange: "nobitex",
-      asset: cur === "RLS" ? "IRT" : cur,
-      free: Number(w.activeBalance ?? 0) / div,
-      locked: Number(w.blockedBalance ?? 0) / div
-    };
-  }).filter(x => /^[A-Z0-9]{2,15}$/.test(x.asset) && Number.isFinite(x.free) && x.free >= 0 && Number.isFinite(x.locked) && x.locked >= 0);
+  const data = await readJsonBounded(res);
+  if (data?.status !== "ok" || !Array.isArray(data.wallets) || data.wallets.length > 500) throw new Error("Invalid Nobitex wallet list");
+  const seen = new Set();
+  return data.wallets.map(w => {
+    if (!w || typeof w !== "object" || typeof w.currency !== "string" || w.activeBalance === undefined) throw new Error("Invalid Nobitex wallet entry");
+    const cur = w.currency.toUpperCase();
+    const asset = cur === "RLS" ? "IRT" : cur;
+    const divisor = cur === "RLS" ? 10 : 1;
+    const free = safeAmount(w.activeBalance, divisor);
+    const locked = w.blockedBalance === undefined ? 0 : safeAmount(w.blockedBalance, divisor);
+    if (!/^[A-Z0-9]{2,15}$/.test(asset) || free === null || locked === null || seen.has(asset)) throw new Error("Invalid or duplicate Nobitex wallet entry");
+    seen.add(asset);
+    return { exchange: "nobitex", asset, free, locked };
+  });
 }
 
 async function syncNow() {
@@ -104,20 +162,24 @@ async function syncNow() {
         "Content-Type": "application/json",
         "x-arbix-bridge-token": cfg.bridgeToken
       },
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
       body: JSON.stringify({ action: "balance_sync", balances })
     });
-    const response = await res.json().catch(() => ({}));
-    if (!res.ok || response.ok !== true) {
-      throw new Error(response.error || ("Bridge HTTP " + res.status));
+    const response = await readJsonBounded(res, 64 * 1024).catch(() => ({}));
+    if (!res.ok || response.ok !== true || !Number.isSafeInteger(response.updatedCount) || response.updatedCount < 0 || response.updatedCount > 1000) {
+      const message = typeof response.error === "string" ? response.error.slice(0, 300) : "Bridge HTTP " + res.status;
+      throw new Error(message);
     }
 
     const now = new Date().toLocaleString("fa-IR");
-    const status = "همگام‌سازی شد: " + response.updatedCount + " دارایی" + (errors.length ? "؛ " + errors.join(" | ") : "");
+    const status = "همگام‌سازی شد: " + response.updatedCount + " دارایی" + (errors.length ? "؛ " + errors.join(" | ").slice(0, 500) : "");
     await chrome.storage.local.set({ syncStatus: status, syncTime: now });
     return { ok: true, updatedCount: response.updatedCount, errors };
   } catch (e) {
-    await chrome.storage.local.set({ syncStatus: "خطا: " + (e?.message || "unknown"), syncTime: new Date().toLocaleString("fa-IR") });
-    return { ok: false, error: e?.message || "unknown" };
+    const message = String(e?.message || "unknown").slice(0, 500);
+    await chrome.storage.local.set({ syncStatus: "خطا: " + message, syncTime: new Date().toLocaleString("fa-IR") });
+    return { ok: false, error: message };
   }
 }
 
@@ -158,6 +220,7 @@ button{width:100%;padding:10px;margin-top:12px;border:0;border-radius:7px;backgr
 <p>این افزونه فقط موجودی آزاد و مسدود والکس و نوبیتکس را می‌خواند. هیچ مجوز سفارش‌گذاری یا برداشت ندارد. کلیدها فقط در حافظه محلی مرورگر ذخیره می‌شوند.</p>
 <label>توکن محرمانه پل (همان ARBIX_BRIDGE_TOKEN در Render)</label>
 <input id="bridgeToken" type="password" autocomplete="off">
+<p>از مقدار تصادفی ۳۲ تا ۵۱۲ نویسه‌ای شامل حروف، عدد، _ یا - استفاده کنید.</p>
 <label>کلید API فقط‌خواندنی والکس</label>
 <input id="wallexKey" type="password" autocomplete="off">
 <label>توکن API فقط‌خواندنی نوبیتکس</label>
@@ -217,7 +280,7 @@ $("sync").addEventListener("click", async () => {
       }
     });
   } catch (error) {
-    console.error("Read-only bridge package generation failed:", error);
+    console.error("Read-only bridge package generation failed:", safeErrorCategory(error));
     return NextResponse.json({ ok: false, error: "ساخت افزونه امن ناموفق بود" }, { status: 500 });
   } finally {
     await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});

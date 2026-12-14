@@ -8,6 +8,19 @@ test("full schema initialization is idempotent and keeps LIVE fail-closed", asyn
   const client = { query: (sql) => database.exec(sql) };
 
   try {
+    // Simulate a legacy installation where duplicate venue/asset rows exist.
+    await database.exec(`
+      CREATE TABLE exchange_balances (
+        id SERIAL PRIMARY KEY, exchange TEXT NOT NULL, asset TEXT NOT NULL,
+        free_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+        locked_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+      );
+      INSERT INTO exchange_balances (exchange, asset, free_amount, locked_amount, updated_at)
+      VALUES
+        ('wallex', 'BTC', 1, 0, '2025-01-01T00:00:00Z'),
+        ('wallex', 'BTC', 2, 0.25, '2025-02-01T00:00:00Z');
+    `);
     await initializeAppSchema(client);
     await initializeAppSchema(client);
 
@@ -22,6 +35,16 @@ test("full schema initialization is idempotent and keeps LIVE fail-closed", asyn
         )
     `);
     assert.equal(tables.rows[0].count, 8);
+
+    const deduplicatedBalances = await database.query(
+      "SELECT exchange, asset, free_amount, locked_amount FROM exchange_balances",
+    );
+    assert.deepEqual(deduplicatedBalances.rows, [
+      { exchange: "wallex", asset: "BTC", free_amount: 2, locked_amount: 0.25 },
+    ]);
+    await assert.rejects(database.query(
+      "INSERT INTO exchange_balances (exchange, asset) VALUES ('wallex', 'BTC')",
+    ));
 
     const journalColumns = await database.query(`
       SELECT column_name
