@@ -623,8 +623,8 @@ export async function computeArbixSnapshot(
     },
   };
 
-  // Populate COIN/USDT and COIN/IRT books:
-  // When running on an Iranian Server (or Iran Bridge), uses 100% REAL Wallex & Nobitex orderbooks!
+  // Build indicative ticker-based books. Missing quotes use modeled values; all
+  // depth below is synthetic, never exchange-provided L2 order-book depth.
   for (const coin of ARBIX_COINS) {
     const liveSpot = feed.spotUsdt[coin.symbol];
     const globalMidUsdt = liveSpot
