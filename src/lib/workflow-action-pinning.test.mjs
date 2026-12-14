@@ -17,7 +17,7 @@ test("third-party GitHub Actions in the CI workflow are pinned to immutable full
 
 test("CI audits development dependencies before pruning, then checks the production dependency set", () => {
   const fullAudit = workflow.indexOf("run: npm audit");
-  const safetyTests = workflow.indexOf("npm run test:safety");
+  const safetyTests = workflow.indexOf("run: npm run test:safety");
   const appBuild = workflow.indexOf("run: npm run build");
   const dockerBuild = workflow.indexOf("docker build --pull --tag arbix-pro-ci .");
   const productionPrune = workflow.indexOf("npm prune --omit=dev --legacy-peer-deps");

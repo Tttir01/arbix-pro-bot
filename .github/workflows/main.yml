@@ -41,19 +41,7 @@ jobs:
           cp .env.iran.example .env
           POSTGRES_PASSWORD=ci-compose-validation-only docker compose -f docker-compose.iran.yml config --quiet
       - name: Safety regression tests
-        id: safety
-        run: |
-          set -o pipefail
-          npm run test:safety 2>&1 | tee "$RUNNER_TEMP/safety-test.log"
-      - name: Annotate safety regression failures
-        if: failure() && steps.safety.outcome == 'failure'
-        run: |
-          failed_tests="$(grep -E '^not ok [0-9]+ - ' "$RUNNER_TEMP/safety-test.log" | head -10 | tr '\n' ';' | sed 's/%/%25/g; s/::/%3A%3A/g')"
-          if [ -n "$failed_tests" ]; then
-            echo "::error title=Safety regression failure details::$failed_tests"
-          else
-            echo "::error title=Safety regression failure details::No TAP assertion names were captured; inspect the test runner output."
-          fi
+        run: npm run test:safety
       - name: Lint
         run: npm run lint
       - name: Typecheck
