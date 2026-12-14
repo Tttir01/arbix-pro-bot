@@ -808,7 +808,7 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
           <div className="rounded-2xl border border-slate-800/90 bg-[#0C1322] p-5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-slate-400">
-                موجودی کل والکس + نوبیتکس
+                ارزش تقریبی موجودی کل والکس + نوبیتکس
               </span>
               <Wallet className="h-4 w-4 text-sky-400" />
             </div>
