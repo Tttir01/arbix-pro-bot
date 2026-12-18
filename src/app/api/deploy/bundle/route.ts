@@ -1,15 +1,23 @@
+import { safeErrorCategory } from "@/lib/safe-error";
 import { NextResponse } from "next/server";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import fs from "fs/promises";
 import path from "path";
+import os from "os";
+import { randomUUID } from "node:crypto";
+import { isAllowedDeployArchiveSize, tryAcquireDeployArchiveGeneration } from "@/lib/deploy-archive-safety";
 
 const execFileAsync = promisify(execFile);
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const tmpArchive = `/tmp/arbix-pro-iran-${Date.now()}.tar.gz`;
+  const releaseGeneration = tryAcquireDeployArchiveGeneration();
+  if (!releaseGeneration) {
+    return NextResponse.json({ ok: false, error: "An installer archive is already being prepared." }, { status: 429, headers: { "Cache-Control": "no-store" } });
+  }
+  const tmpArchive = path.join(os.tmpdir(), `arbix-pro-iran-${randomUUID()}.tar.gz`);
 
   try {
     const cwd = process.cwd();
@@ -22,6 +30,8 @@ export async function GET() {
       "eslint.config.mjs",
       "drizzle.config.json",
       "Dockerfile",
+      ".dockerignore",
+      ".gitignore",
       "docker-compose.iran.yml",
       "liara.json",
       "README.md",
@@ -49,8 +59,14 @@ export async function GET() {
       { cwd, timeout: 25_000 }
     );
 
+    const { size } = await fs.stat(tmpArchive);
+    if (!isAllowedDeployArchiveSize(size)) {
+      return NextResponse.json(
+        { ok: false, error: "Installer archive exceeds the configured size limit." },
+        { status: 503, headers: { "Cache-Control": "no-store" } },
+      );
+    }
     const buffer = await fs.readFile(tmpArchive);
-    await fs.unlink(tmpArchive).catch(() => {});
 
     return new NextResponse(new Uint8Array(buffer), {
       status: 200,
@@ -62,11 +78,13 @@ export async function GET() {
       },
     });
   } catch (error) {
-    await fs.unlink(tmpArchive).catch(() => {});
-    console.error("GET /api/deploy/bundle error:", error);
+    console.error("GET /api/deploy/bundle error:", safeErrorCategory(error));
     return NextResponse.json(
       { ok: false, error: "خطا در آماده‌سازی بسته نصب سرور ایران" },
-      { status: 500 }
+      { status: 500, headers: { "Cache-Control": "no-store" } },
     );
+  } finally {
+    await fs.unlink(tmpArchive).catch(() => {});
+    releaseGeneration();
   }
 }

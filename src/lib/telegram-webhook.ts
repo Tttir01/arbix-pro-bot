@@ -1,3 +1,7 @@
+import { normalizeHttpsBaseUrl, normalizeHttpsOrigin } from "./config-validation";
+import { readBoundedJson } from "./bounded-json";
+import { redactSensitiveText } from "./safe-error";
+
 export interface TelegramWebhookSettings {
   webhookUrl: string;
   secretToken: string;
@@ -18,24 +22,27 @@ export function getTelegramWebhookSettings(
   if (!publicBaseUrl?.trim()) {
     return {
       error:
-        "Public app URL is missing. Set RENDER_EXTERNAL_URL or NEXT_PUBLIC_APP_URL to the HTTPS dashboard URL.",
+        "Public app origin is missing. Set RENDER_EXTERNAL_URL or NEXT_PUBLIC_APP_URL to the HTTPS dashboard origin.",
     };
   }
 
-  try {
-    const base = new URL(publicBaseUrl.trim());
-    if (base.protocol !== "https:" || !base.hostname || base.hostname === "localhost") {
-      return { error: "Telegram webhook requires a public HTTPS app URL." };
-    }
-    return {
-      settings: {
-        webhookUrl: `${base.origin}/api/telegram/webhook`,
-        secretToken: secret,
-      },
-    };
-  } catch {
-    return { error: "Public app URL is invalid." };
+  const origin = normalizeHttpsOrigin(publicBaseUrl);
+  if (!origin) return { error: "Telegram webhook requires a valid public HTTPS origin." };
+  const hostname = new URL(origin).hostname.toLowerCase();
+  const unbracketedHostname = hostname.replace(/^\[|\]$/g, "");
+  const isLoopbackHost =
+    unbracketedHostname === "::1" ||
+    unbracketedHostname === "0.0.0.0" ||
+    /^127(?:\.\d{1,3}){3}$/.test(unbracketedHostname);
+  if (hostname === "localhost" || hostname.endsWith(".localhost") || isLoopbackHost) {
+    return { error: "Telegram webhook requires a public HTTPS app URL." };
   }
+  return {
+    settings: {
+      webhookUrl: `${origin}/api/telegram/webhook`,
+      secretToken: secret,
+    },
+  };
 }
 
 export async function registerTelegramWebhook(params: {
@@ -53,17 +60,18 @@ export async function registerTelegramWebhook(params: {
   );
   if (!configured.settings) return { ok: false, error: configured.error };
 
-  const apiBase = (
+  const configuredApiBase =
     params.apiBaseUrl?.trim() ||
     process.env.TELEGRAM_API_BASE_URL?.trim() ||
-    "https://api.telegram.org"
-  ).replace(/\/+$/, "");
+    "https://api.telegram.org";
+  const apiBase = normalizeHttpsBaseUrl(configuredApiBase);
+  if (!apiBase) {
+    return { ok: false, error: "Telegram API base URL must be a valid HTTPS base URL." };
+  }
   try {
-    if (new URL(apiBase).protocol !== "https:") {
-      return { ok: false, error: "Telegram API base URL must use HTTPS." };
-    }
     const response = await fetch(`${apiBase}/bot${token}/setWebhook`, {
       method: "POST",
+      redirect: "error",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         url: configured.settings.webhookUrl,
@@ -74,18 +82,26 @@ export async function registerTelegramWebhook(params: {
       signal: AbortSignal.timeout(8_000),
       cache: "no-store",
     });
-    const result = (await response.json()) as { ok?: boolean; description?: string };
+    const parsed = await readBoundedJson(response, 64 * 1024);
+    if (!parsed.ok || !parsed.value || typeof parsed.value !== "object" || Array.isArray(parsed.value)) {
+      return { ok: false, error: "Telegram returned an invalid or oversized webhook response." };
+    }
+    const result = parsed.value as { ok?: boolean; description?: string };
     if (!response.ok || !result.ok) {
       return {
         ok: false,
-        error: result.description || `Telegram setWebhook failed (HTTP ${response.status}).`,
+        error: typeof result.description === "string"
+          ? redactSensitiveText(result.description, [token, configured.settings.secretToken], 500)
+          : `Telegram setWebhook failed (HTTP ${response.status}).`,
       };
     }
     return { ok: true, webhookUrl: configured.settings.webhookUrl };
   } catch (error) {
     return {
       ok: false,
-      error: error instanceof Error ? error.message : "Telegram webhook registration failed.",
+      error: error instanceof Error
+        ? redactSensitiveText(error.message, [token, configured.settings.secretToken], 500)
+        : "Telegram webhook registration failed.",
     };
   }
 }

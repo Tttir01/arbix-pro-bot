@@ -10,6 +10,8 @@ const {
   auditOrderIntentJournal,
   createOrderIntent,
   listOrderIntentsForReconciliation,
+  MAX_ORDER_INTENT_AUDIT_EVENTS,
+  MAX_RECONCILIATION_JSON_CHARS,
   OrderEventIdempotencyConflictError,
   OrderIdempotencyConflictError,
   OrderIntentTransitionError,
@@ -66,6 +68,39 @@ test("order journal is idempotent and binds one request ID to one canonical payl
       [first.intent.id],
     );
     assert.deepEqual(events.rows, [{ event_type: "INTENT_CREATED", to_status: "PREPARED" }]);
+  } finally {
+    await pglite.close();
+  }
+});
+
+test("database keeps intent payload immutable while allowing journal lifecycle transitions", async () => {
+  const { pglite, db } = await createTestDatabase();
+  try {
+    const { intent } = await createOrderIntent(db, draft());
+
+    await assert.rejects(
+      pglite.query("UPDATE live_order_queue SET path = 'IRT -> ETH -> IRT' WHERE id = $1", [intent.id]),
+      /intent payload is immutable/,
+    );
+    await assert.rejects(
+      pglite.query("UPDATE live_order_queue SET request_hash = $2 WHERE id = $1", [intent.id, "f".repeat(64)]),
+      /intent payload is immutable/,
+    );
+    await assert.rejects(
+      pglite.query("DELETE FROM live_order_queue WHERE id = $1", [intent.id]),
+      /intents cannot be deleted/,
+    );
+
+    const transition = await recordEvent(db, {
+      orderIntentId: intent.id,
+      eventType: "SUBMISSION_STARTED",
+      nextStatus: "SUBMITTING",
+    });
+    assert.equal(transition.intent.status, "SUBMITTING");
+    assert.deepEqual(await auditOrderIntentJournal(db, intent.id), {
+      valid: true,
+      eventCount: 2,
+    });
   } finally {
     await pglite.close();
   }
@@ -278,6 +313,24 @@ test("reconciliation inventory is bounded, ordered, read-only, and excludes safe
     ]);
     assert.ok(inventory.every((intent) => intent.automaticResubmissionAllowed === false));
     assert.deepEqual(await listOrderIntentsForReconciliation(db, 1), [inventory[0]]);
+
+    // Simulate legacy/corrupt rows that predate the immutability trigger.
+    await pglite.exec("DROP TRIGGER live_order_queue_immutable_trg ON live_order_queue");
+    await pglite.query(
+      `UPDATE live_order_queue
+       SET client_request_id = repeat('r', 200),
+           legs_json = repeat('l', 100000),
+           exchange_order_ids_json = repeat('o', 100000)
+       WHERE id = $1`,
+      [uncertain.id],
+    );
+    const boundedLegacyRow = (await listOrderIntentsForReconciliation(db, 1))[0];
+    assert.equal(boundedLegacyRow.clientRequestId, null);
+    assert.equal(boundedLegacyRow.legsJson, "null");
+    assert.equal(boundedLegacyRow.exchangeOrderIdsJson, "null");
+    assert.equal(boundedLegacyRow.journalDataTruncated, true);
+    assert.ok(boundedLegacyRow.legsJson.length <= 4);
+    assert.ok(JSON.stringify(boundedLegacyRow).length < MAX_RECONCILIATION_JSON_CHARS * 3);
     await assert.rejects(listOrderIntentsForReconciliation(db, 0), /limit must be/);
     await assert.rejects(listOrderIntentsForReconciliation(db, 201), /limit must be/);
 
@@ -462,6 +515,33 @@ test("journal audit accepts valid history and detects status drift or broken eve
       eventCount: 1,
     });
 
+    await pglite.exec("DROP TRIGGER live_order_queue_immutable_trg ON live_order_queue");
+    const fingerprintDraft = draft();
+    fingerprintDraft.clientRequestId = "audit-payload-fingerprint-001";
+    const { intent: fingerprintTampered } = await createOrderIntent(db, fingerprintDraft);
+    await pglite.query(
+      "UPDATE live_order_queue SET path = repeat('x', 1000000) WHERE id = $1",
+      [fingerprintTampered.id],
+    );
+    assert.deepEqual(await auditOrderIntentJournal(db, fingerprintTampered.id), {
+      valid: false,
+      issue: "REQUEST_FINGERPRINT_MISMATCH",
+      eventCount: 1,
+    });
+
+    const creationKeyDraft = draft();
+    creationKeyDraft.clientRequestId = "audit-creation-key-001";
+    const { intent: creationKeyTampered } = await createOrderIntent(db, creationKeyDraft);
+    await pglite.query(
+      "UPDATE live_order_events SET event_idempotency_key = 'different-created-key-001' WHERE queue_id = $1",
+      [creationKeyTampered.id],
+    );
+    assert.deepEqual(await auditOrderIntentJournal(db, creationKeyTampered.id), {
+      valid: false,
+      issue: "INVALID_CREATION_EVENT_KEY",
+      eventCount: 1,
+    });
+
     const legacyDraft = draft();
     legacyDraft.clientRequestId = "audit-legacy-event-001";
     const { intent: legacy } = await createOrderIntent(db, legacyDraft);
@@ -474,7 +554,56 @@ test("journal audit accepts valid history and detects status drift or broken eve
       issue: "MISSING_EVENT_IDEMPOTENCY_KEY",
       eventCount: 1,
     });
+
+    const invalidKeyDraft = draft();
+    invalidKeyDraft.clientRequestId = "audit-invalid-event-key-001";
+    const { intent: invalidKey } = await createOrderIntent(db, invalidKeyDraft);
+    await pglite.query(
+      "UPDATE live_order_events SET event_idempotency_key = 'bad' WHERE queue_id = $1",
+      [invalidKey.id],
+    );
+    assert.deepEqual(await auditOrderIntentJournal(db, invalidKey.id), {
+      valid: false,
+      issue: "INVALID_EVENT_IDEMPOTENCY_KEY",
+      eventCount: 1,
+    });
+
+    const duplicateKeyDraft = draft();
+    duplicateKeyDraft.clientRequestId = "audit-duplicate-event-key-001";
+    const { intent: duplicateKey } = await createOrderIntent(db, duplicateKeyDraft);
+    await recordEvent(db, {
+      orderIntentId: duplicateKey.id,
+      eventType: "SUBMISSION_STARTED",
+      nextStatus: "SUBMITTING",
+    });
+    await pglite.exec("DROP INDEX live_order_events_idempotency_key_uq");
+    await pglite.query(
+      "UPDATE live_order_events SET event_idempotency_key = 'duplicate-key-001' WHERE queue_id = $1",
+      [duplicateKey.id],
+    );
+    assert.deepEqual(await auditOrderIntentJournal(db, duplicateKey.id), {
+      valid: false,
+      issue: "DUPLICATE_EVENT_IDEMPOTENCY_KEY",
+      eventCount: 2,
+    });
     await assert.rejects(auditOrderIntentJournal(db, 999_999), /not found/);
+
+    const largeDraft = draft();
+    largeDraft.clientRequestId = "audit-large-history-request";
+    const { intent: largeHistory } = await createOrderIntent(db, largeDraft);
+    await pglite.query(
+      `INSERT INTO live_order_events
+         (queue_id, event_type, from_status, to_status, event_idempotency_key, details_json)
+       SELECT $1, 'SYNTHETIC_TEST_EVENT', 'PREPARED', 'SUBMITTING',
+              'audit-large-' || seq::text, '{}'
+       FROM generate_series(1, $2) AS seq`,
+      [largeHistory.id, MAX_ORDER_INTENT_AUDIT_EVENTS],
+    );
+    assert.deepEqual(await auditOrderIntentJournal(db, largeHistory.id), {
+      valid: false,
+      issue: "EVENT_HISTORY_TOO_LARGE",
+      eventCount: MAX_ORDER_INTENT_AUDIT_EVENTS + 1,
+    });
   } finally {
     await pglite.close();
   }
@@ -483,9 +612,22 @@ test("journal audit accepts valid history and detects status drift or broken eve
 test("invalid intents fail before persistence", async () => {
   const { pglite, db } = await createTestDatabase();
   try {
-    const invalid = draft();
-    invalid.legs[0].price = Number.NaN;
-    await assert.rejects(createOrderIntent(db, invalid), /positive and finite/);
+    const invalidCases = [
+      ["price", (value) => { value.legs[0].price = Number.NaN; }, /positive, finite/],
+      ["price overflow", (value) => { value.legs[0].price = Number.MAX_VALUE; }, /safe numeric range/],
+      ["capital overflow", (value) => { value.capitalIrt = Number.MAX_VALUE; }, /safe-range/],
+      ["profit overflow", (value) => { value.expectedNetProfitIrt = Number.MAX_VALUE; }, /safe-range/],
+      ["unsafe leg step", (value) => { value.legs[0].step = Number.MAX_SAFE_INTEGER + 1; }, /steps must be unique/],
+      ["out-of-range leg step", (value) => { value.legs[0].step = 13; }, /steps must be unique/],
+    ];
+
+    for (const [label, mutate, error] of invalidCases) {
+      const invalid = draft();
+      invalid.clientRequestId = `invalid-${String(label).replaceAll(" ", "-")}-request`;
+      mutate(invalid);
+      await assert.rejects(createOrderIntent(db, invalid), error, label);
+    }
+
     const rows = await pglite.query("SELECT COUNT(*)::int AS count FROM live_order_queue");
     assert.equal(rows.rows[0].count, 0);
   } finally {

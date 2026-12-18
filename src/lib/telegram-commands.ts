@@ -21,6 +21,8 @@ import {
   MIN_EXCHANGE_CAPITAL_IRT,
 } from "./format";
 import { resolveEffectiveCredentials } from "./vault";
+import { normalizeHttpsBaseUrl, normalizeHttpsOrigin } from "./config-validation";
+import { cancelResponseBody, readBoundedJson } from "./bounded-json";
 
 export const ARBIX_INLINE_MENU: TelegramInlineButton[][] = [
   [
@@ -425,17 +427,17 @@ export async function processArbixBotCommand(
     ].join("\n");
   }
 
-  const webAppRow: TelegramInlineButton[][] =
-    publicBaseUrl && publicBaseUrl.startsWith("https://")
-      ? [
-          [
-            {
-              text: "📱 ورود بدون لاگین به داشبورد (Mini-App)",
-              web_app: { url: publicBaseUrl },
-            },
-          ],
-        ]
-      : [];
+  const safePublicBaseUrl = normalizeHttpsOrigin(publicBaseUrl);
+  const webAppRow: TelegramInlineButton[][] = safePublicBaseUrl
+    ? [
+        [
+          {
+            text: "📱 ورود بدون لاگین به داشبورد (Mini-App)",
+            web_app: { url: safePublicBaseUrl },
+          },
+        ],
+      ]
+    : [];
 
   const finalKeyboard = customInlineKeyboard
     ? customInlineKeyboard
@@ -488,21 +490,28 @@ export async function pollAuthorizedTelegramUpdates(
     const creds = resolveEffectiveCredentials(cfg);
     if (!creds.telegramBotToken || !creds.telegramChatId) return;
 
-    const apiBase = (
+    const apiBase = normalizeHttpsBaseUrl(
       cfg.telegramApiBaseUrl?.trim() ||
       process.env.TELEGRAM_API_BASE_URL?.trim() ||
       "https://api.telegram.org"
-    ).replace(/\/+$/, "");
+    );
+    if (!apiBase) return;
     const offset = cfg.lastTelegramUpdateId > 0 ? cfg.lastTelegramUpdateId + 1 : 0;
     const url = `${apiBase}/bot${creds.telegramBotToken}/getUpdates?offset=${offset}&limit=8&timeout=0`;
 
     const res = await fetch(url, {
+      redirect: "error",
       signal: AbortSignal.timeout(2200),
       cache: "no-store",
     });
-    if (!res.ok) return;
+    if (!res.ok) {
+      cancelResponseBody(res);
+      return;
+    }
 
-    const json = (await res.json()) as {
+    const parsed = await readBoundedJson(res, 512 * 1024);
+    if (!parsed.ok || !parsed.value || typeof parsed.value !== "object" || Array.isArray(parsed.value)) return;
+    const json = parsed.value as {
       ok?: boolean;
       result?: Array<{
         update_id: number;
@@ -521,7 +530,7 @@ export async function pollAuthorizedTelegramUpdates(
       }>;
     };
 
-    if (!json.ok || !Array.isArray(json.result) || json.result.length === 0) {
+    if (!json.ok || !Array.isArray(json.result) || json.result.length === 0 || json.result.length > 8) {
       return;
     }
 

@@ -1,6 +1,9 @@
 import { db } from "@/db";
 import { arbixConfig, telegramMessages } from "@/db/schema";
 import { decryptSecret, maskChatId } from "./vault";
+import { normalizeHttpsBaseUrl } from "./config-validation";
+import { cancelResponseBody, readBoundedJson } from "./bounded-json";
+import { redactSensitiveText } from "./safe-error";
 
 export interface TelegramInlineButton {
   text: string;
@@ -19,19 +22,16 @@ export interface SendTelegramResult {
 export async function resolveTelegramApiBase(
   overrideUrl?: string | null
 ): Promise<string> {
-  if (overrideUrl && overrideUrl.trim().startsWith("http")) {
-    return overrideUrl.trim().replace(/\/+$/, "");
-  }
-  const envBase = (process.env.TELEGRAM_API_BASE_URL ?? "").trim();
-  if (envBase.startsWith("http")) {
-    return envBase.replace(/\/+$/, "");
-  }
+  const overrideBase = normalizeHttpsBaseUrl(overrideUrl);
+  if (overrideBase) return overrideBase;
+
+  const envBase = normalizeHttpsBaseUrl(process.env.TELEGRAM_API_BASE_URL);
+  if (envBase) return envBase;
+
   try {
     const [cfg] = await db.select().from(arbixConfig).limit(1);
-    const dbBase = (cfg?.telegramApiBaseUrl ?? "").trim();
-    if (dbBase.startsWith("http")) {
-      return dbBase.replace(/\/+$/, "");
-    }
+    const dbBase = normalizeHttpsBaseUrl(cfg?.telegramApiBaseUrl);
+    if (dbBase) return dbBase;
   } catch {
     // ignore
   }
@@ -51,8 +51,9 @@ export async function answerTelegramCallbackQuery(params: {
 
   try {
     const apiBase = await resolveTelegramApiBase(params.apiBaseUrl);
-    await fetch(`${apiBase}/bot${token}/answerCallbackQuery`, {
+    const response = await fetch(`${apiBase}/bot${token}/answerCallbackQuery`, {
       method: "POST",
+      redirect: "error",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         callback_query_id: params.callbackQueryId,
@@ -60,6 +61,7 @@ export async function answerTelegramCallbackQuery(params: {
       }),
       signal: AbortSignal.timeout(3500),
     });
+    cancelResponseBody(response);
   } catch {
     // ignore transient error
   }
@@ -99,6 +101,7 @@ export async function dispatchTelegramMessage(params: {
     const url = `${apiBase}/bot${token}/sendMessage`;
     const response = await fetch(url, {
       method: "POST",
+      redirect: "error",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         chat_id: chatId,
@@ -111,14 +114,20 @@ export async function dispatchTelegramMessage(params: {
       signal: AbortSignal.timeout(5000),
     });
 
-    const data = (await response.json()) as {
+    const parsed = await readBoundedJson(response, 64 * 1024);
+    if (!parsed.ok || !parsed.value || typeof parsed.value !== "object" || Array.isArray(parsed.value)) {
+      throw new Error("Invalid or oversized Telegram API response");
+    }
+    const data = parsed.value as {
       ok?: boolean;
       description?: string;
       result?: { message_id?: number };
     };
 
     if (!response.ok || !data.ok) {
-      const errStr = data.description || `HTTP ${response.status}`;
+      const errStr = typeof data.description === "string" && data.description.trim()
+        ? redactSensitiveText(data.description.trim(), [token, chatId], 500)
+        : `HTTP ${response.status}`;
       await db.insert(telegramMessages).values({
         executionId: params.executionId ?? null,
         messageText: params.text,
@@ -148,7 +157,9 @@ export async function dispatchTelegramMessage(params: {
       telegramMessageId: msgId,
     };
   } catch (err) {
-    const errStr = err instanceof Error ? err.message : "Network error";
+    const errStr = err instanceof Error
+      ? redactSensitiveText(err.message, [token, chatId], 500)
+      : "Network error";
     await db.insert(telegramMessages).values({
       executionId: params.executionId ?? null,
       messageText: params.text,
@@ -187,9 +198,14 @@ export async function verifyTelegramBot(
   try {
     const apiBase = await resolveTelegramApiBase(apiBaseUrl);
     const getMeRes = await fetch(`${apiBase}/bot${cleanToken}/getMe`, {
+      redirect: "error",
       signal: AbortSignal.timeout(4500),
     });
-    const getMeJson = (await getMeRes.json()) as {
+    const getMeParsed = await readBoundedJson(getMeRes, 64 * 1024);
+    if (!getMeParsed.ok || !getMeParsed.value || typeof getMeParsed.value !== "object" || Array.isArray(getMeParsed.value)) {
+      return { ok: false, error: "Telegram returned an invalid or oversized response." };
+    }
+    const getMeJson = getMeParsed.value as {
       ok?: boolean;
       description?: string;
       result?: { username?: string; first_name?: string };
@@ -198,7 +214,9 @@ export async function verifyTelegramBot(
     if (!getMeRes.ok || !getMeJson.ok) {
       return {
         ok: false,
-        error: getMeJson.description || "توکن ربات نامعتبر است.",
+        error: typeof getMeJson.description === "string"
+          ? redactSensitiveText(getMeJson.description, [cleanToken, cleanChatId], 500)
+          : "توکن ربات نامعتبر است.",
       };
     }
 
@@ -244,7 +262,7 @@ export async function verifyTelegramBot(
       ok: false,
       error:
         err instanceof Error
-          ? `خطا در دسترسی به سرور تلگرام (${err.message}) — اگر روی سرور ایران هستید، آدرس Cloudflare Worker Proxy تلگرام را وارد کنید.`
+          ? `خطا در دسترسی به سرور تلگرام (${redactSensitiveText(err.message, [cleanToken, cleanChatId], 500)}) — اگر روی سرور ایران هستید، آدرس Cloudflare Worker Proxy تلگرام را وارد کنید.`
           : "خطا در ارتباط با سرور تلگرام",
     };
   }
@@ -270,9 +288,13 @@ export async function detectLatestChatIdFromBot(
     const apiBase = await resolveTelegramApiBase(apiBaseUrl);
     const res = await fetch(
       `${apiBase}/bot${token}/getUpdates?limit=15&timeout=0`,
-      { signal: AbortSignal.timeout(4500), cache: "no-store" }
+      { redirect: "error", signal: AbortSignal.timeout(4500), cache: "no-store" }
     );
-    const json = (await res.json()) as {
+    const parsed = await readBoundedJson(res, 512 * 1024);
+    if (!parsed.ok || !parsed.value || typeof parsed.value !== "object" || Array.isArray(parsed.value)) {
+      return { ok: false, error: "Telegram returned an invalid or oversized response." };
+    }
+    const json = parsed.value as {
       ok?: boolean;
       description?: string;
       result?: Array<{
@@ -291,11 +313,16 @@ export async function detectLatestChatIdFromBot(
     if (!res.ok || !json.ok) {
       return {
         ok: false,
-        error: json.description || "خطا در خواندن پیام‌های ربات",
+        error: typeof json.description === "string"
+          ? redactSensitiveText(json.description, [token], 500)
+          : "خطا در خواندن پیام‌های ربات",
       };
     }
 
     const updates = json.result ?? [];
+    if (!Array.isArray(updates) || updates.length > 15) {
+      return { ok: false, error: "Telegram returned an invalid updates list." };
+    }
     for (let i = updates.length - 1; i >= 0; i--) {
       const chat = updates[i]?.message?.chat;
       if (chat?.id !== undefined && chat?.id !== null) {
@@ -321,7 +348,9 @@ export async function detectLatestChatIdFromBot(
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : "خطا در ارتباط با تلگرام",
+      error: err instanceof Error
+        ? redactSensitiveText(err.message, [token], 500)
+        : "خطا در ارتباط با تلگرام",
     };
   }
 }

@@ -46,6 +46,7 @@ import { IranBridgeModal } from "./IranBridgeModal";
 import { SystemHealthAndBrowserRelay } from "./SystemHealthAndBrowserRelay";
 import { ExecutionPreviewModal } from "./ExecutionPreviewModal";
 import { ExecutionJournalPanel } from "./ExecutionJournalPanel";
+import { OrderIntentSafetyPanel } from "./OrderIntentSafetyPanel";
 import { WalletsAndConfigPanel } from "./WalletsAndConfigPanel";
 import { BacktestAndSimulatorPanel } from "./BacktestAndSimulatorPanel";
 import { RebalanceAndCoinRulesPanel } from "./RebalanceAndCoinRulesPanel";
@@ -808,7 +809,7 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
           <div className="rounded-2xl border border-slate-800/90 bg-[#0C1322] p-5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-slate-400">
-                موجودی کل والکس + نوبیتکس
+                ارزش تقریبی موجودی کل والکس + نوبیتکس
               </span>
               <Wallet className="h-4 w-4 text-sky-400" />
             </div>
@@ -1483,12 +1484,15 @@ export function ArbitrageWorkspace({ initialData }: ArbitrageWorkspaceProps) {
 
         {/* TAB 4: EXECUTION JOURNAL & PNL CURVE */}
         {activeTab === "journal" && (
-          <ExecutionJournalPanel
-            executions={data.executions}
-            strategyBreakdown={data.summary.strategyBreakdown}
-            onRefresh={() => refreshWorkspace()}
-            onShowToast={showToast}
-          />
+          <div className="space-y-6">
+            <ExecutionJournalPanel
+              executions={data.executions}
+              strategyBreakdown={data.summary.strategyBreakdown}
+              onRefresh={() => refreshWorkspace()}
+              onShowToast={showToast}
+            />
+            <OrderIntentSafetyPanel onShowToast={showToast} />
+          </div>
         )}
 
         {/* TAB 4: WALLETS, API KEYS, DIAGNOSTICS & TELEGRAM CONFIG */}

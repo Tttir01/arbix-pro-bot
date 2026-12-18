@@ -15,6 +15,7 @@ import {
 export function CloudOneClickDeployer() {
   const [githubToken, setGithubToken] = useState("");
   const [repoName, setRepoName] = useState("arbix-pro-bot");
+  const [isPrivate, setIsPrivate] = useState(true);
   const [koyebToken, setKoyebToken] = useState("");
   const [pushing, setPushing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -38,7 +39,7 @@ export function CloudOneClickDeployer() {
         body: JSON.stringify({
           githubToken: githubToken.trim(),
           repoName: repoName.trim() || "arbix-pro-bot",
-          isPrivate: false,
+          isPrivate,
           koyebApiToken: koyebToken.trim(),
         }),
       });
@@ -59,6 +60,8 @@ export function CloudOneClickDeployer() {
     } catch {
       setErrorMsg("خطا در ارتباط با سرور");
     } finally {
+      setGithubToken("");
+      setKoyebToken("");
       setPushing(false);
     }
   }
@@ -77,7 +80,7 @@ export function CloudOneClickDeployer() {
             </h3>
             <p className="mt-1 text-xs leading-6 text-slate-300">
               چون Render و Koyeb به حساب شخصی شما وصل می‌شوند، فقط یک توکن GitHub وارد کنید تا همین سرور به‌طور خودکار کل کدهای پروژه را به اکانت شما منتقل کند و دکمه‌های{" "}
-              <strong>نصب تک‌کلیکی Render و Koyeb</strong> را بسازد:
+              <strong>نصب تک‌کلیکی Render و Koyeb</strong> را بسازد. برای جلوگیری از بازنویسی مخزن موجود، push فقط fast-forward است؛ اگر تاریخچهٔ مخزن ناسازگار باشد، انتقال رد می‌شود و چیزی پاک نخواهد شد:
             </p>
           </div>
         </div>
@@ -126,6 +129,18 @@ export function CloudOneClickDeployer() {
               />
             </div>
           </div>
+
+          <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-slate-700 bg-[#070B14] p-3 text-[11px] text-slate-200">
+            <input
+              type="checkbox"
+              checked={isPrivate}
+              onChange={(event) => setIsPrivate(event.target.checked)}
+              className="mt-0.5 accent-indigo-500"
+            />
+            <span>
+              مخزن خصوصی باشد (پیشنهادی). اگر مخزن موجود visibility متفاوتی داشته باشد، برای جلوگیری از افشای ناخواسته push رد می‌شود؛ آن را در GitHub تنظیم کنید یا آگاهانه گزینهٔ عمومی را انتخاب کنید. برای کارکرد مستقیم دکمه‌های استقرار عمومی ممکن است لازم باشد مخزن را public کنید.
+            </span>
+          </label>
 
           <div>
             <label className="block text-[11px] text-slate-400">

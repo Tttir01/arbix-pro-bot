@@ -9,6 +9,7 @@ test("scanner suppresses computed ticker/model candidates until source time and 
   globalThis.fetch = async (url) => {
     const href = String(url);
     if (href.includes("kucoin")) {
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
       return response({
         data: {
           ticker: ARBIX_COINS.map((coin) => ({
@@ -47,6 +48,7 @@ test("scanner suppresses computed ticker/model candidates until source time and 
   };
 
   try {
+    const scanStartedAt = Date.now();
     const snapshot = await computeArbixSnapshot(
       {
         tradingMode: "PAPER",
@@ -68,6 +70,15 @@ test("scanner suppresses computed ticker/model candidates until source time and 
     assert.equal(snapshot.marketDataQuality.opportunityReportingEligible, false);
     assert.equal(snapshot.marketDataQuality.sourceTimestampVerified, false);
     assert.equal(snapshot.marketDataQuality.orderBookDepth, "MODELED_ESTIMATE");
+    const scanDurationMs = Date.now() - scanStartedAt;
+    assert.ok(
+      snapshot.stats.wallexLatencyMs < scanDurationMs - 500,
+      "Wallex latency must exclude the deliberately slower KuCoin response"
+    );
+    assert.ok(
+      snapshot.stats.nobitexLatencyMs < scanDurationMs - 500,
+      "Nobitex latency must exclude the deliberately slower KuCoin response"
+    );
     assert.ok(snapshot.stats.suppressedOpportunityCount > 0);
     assert.deepEqual(snapshot.triangularOpportunities, []);
     assert.deepEqual(snapshot.twoWayOpportunities, []);
