@@ -6,7 +6,7 @@ import {
   arbixConfig,
   arbixExecutions,
 } from "@/db/schema";
-import { and, eq, gte, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { ensureArbixSeeded } from "@/lib/seed";
 import {
   buildArbixTelegramReport,
@@ -14,12 +14,11 @@ import {
   MIN_EXCHANGE_CAPITAL_IRT,
 } from "@/lib/format";
 import { dispatchTelegramMessage } from "@/lib/telegram";
-import { isSafeConfigIrtAmount } from "@/lib/config-validation";
 import {
   normalizePaperExecutionNumbers,
-  PaperExecutionNumbers,
   PaperExecutionValidationError,
 } from "@/lib/paper-execution-validation";
+import { assessPaperExecutionRisk, PaperRiskRejection } from "@/lib/paper-execution-risk";
 
 export const dynamic = "force-dynamic";
 
@@ -48,6 +47,58 @@ function paperValidationErrorResponse(error: unknown): NextResponse | null {
     { ok: false, error: error.message },
     { status: 400, headers: { "Cache-Control": "no-store" } },
   );
+}
+
+function paperRiskRejectionResponse(rejection: PaperRiskRejection): NextResponse {
+  switch (rejection.reason) {
+    case "LIVE_EXECUTION_LOCKED":
+      return executeJson(
+        {
+          ok: false,
+          code: rejection.reason,
+          error:
+            "اجرای LIVE تا تکمیل و تأیید مستقل کنترل‌های idempotency، چرخه سفارش و recovery قفل است. حالت PAPER را انتخاب کنید.",
+        },
+        { status: 403 },
+      );
+    case "CONFIGURATION_UNAVAILABLE":
+      return executeJson(
+        { ok: false, code: rejection.reason, error: "پیکربندی معتبر اجرا در دسترس نیست." },
+        { status: 503 },
+      );
+    case "KILL_SWITCH_ACTIVE":
+      return executeJson(
+        {
+          ok: false,
+          error:
+            "کلید توقف اضطراری (Kill-Switch) فعال است! برای ثبت سفارش جدید ابتدا قفل ایمنی را از نوار بالا باز کنید.",
+        },
+        { status: 403 },
+      );
+    case "INVALID_STORED_RISK_CONFIG":
+      return executeJson(
+        { ok: false, code: rejection.reason, error: "مقادیر ذخیره‌شدهٔ سپر ریسک معتبر نیستند؛ اجرا متوقف شد." },
+        { status: 503 },
+      );
+    case "INVALID_EXECUTION":
+      return executeJson({ ok: false, error: rejection.error }, { status: 400 });
+    case "ORDER_CAP_EXCEEDED":
+      return executeJson(
+        {
+          ok: false,
+          error: `سرمایه درخواستی (${formatInt(rejection.capitalIrt)} ت) بیشتر از سقف مجاز هر سفارش (${formatInt(rejection.maxOrderCapitalIrt)} ت) در سپر مدیریت ریسک است.`,
+        },
+        { status: 400 },
+      );
+    case "DAILY_LOSS_LIMIT":
+      return executeJson(
+        {
+          ok: false,
+          error: `سپر محافظ ضرر روزانه فعال شده است (زیان ۲۴ ساعت اخیر به سقف ${formatInt(rejection.dailyMaxLossIrt)} تومان رسیده است).`,
+        },
+        { status: 403 },
+      );
+  }
 }
 
 export async function executePost(
@@ -90,9 +141,8 @@ export async function executePost(
     }
 
     const input = body as Record<string, unknown>;
-    let paperNumbers: PaperExecutionNumbers;
     try {
-      paperNumbers = normalizePaperExecutionNumbers(input, {
+      normalizePaperExecutionNumbers(input, {
         minCapitalIrt: MIN_EXCHANGE_CAPITAL_IRT,
       });
     } catch (error) {
@@ -103,123 +153,19 @@ export async function executePost(
 
     await ensureSeeded();
     const outcome = await database.transaction(async (transaction) => {
-      // Serialize PAPER risk checks against the config row. A concurrent kill-switch
-      // update or execution must wait until this check-and-record transaction commits.
-      const [cfg] = await transaction
-        .select()
-        .from(arbixConfig)
-        .for("update")
-        .limit(1);
-      const mode = cfg?.tradingMode === "LIVE" ? "LIVE" : "PAPER";
-
-      // Owner authentication is enforced by src/proxy.ts. Keep this route fail-closed
-      // for LIVE until idempotency, order lifecycle, and recovery controls are verified.
-      if (mode === "LIVE") {
+      // The shared guard locks the config row and admits the request only after
+      // current mode, kill-switch, order-cap, and rolling-loss checks pass.
+      const assessment = await assessPaperExecutionRisk(transaction, input);
+      if (!assessment.allowed) {
         return {
           kind: "rejected" as const,
-          response: executeJson(
-            {
-              ok: false,
-              code: "LIVE_EXECUTION_LOCKED",
-              error:
-                "اجرای LIVE تا تکمیل و تأیید مستقل کنترل‌های idempotency، چرخه سفارش و recovery قفل است. حالت PAPER را انتخاب کنید.",
-            },
-            { status: 403 },
-          ),
+          response: paperRiskRejectionResponse(assessment.rejection),
         };
       }
-
-      if (!cfg) {
-        return {
-          kind: "rejected" as const,
-          response: executeJson(
-            { ok: false, code: "CONFIGURATION_UNAVAILABLE", error: "پیکربندی معتبر اجرا در دسترس نیست." },
-            { status: 503 },
-          ),
-        };
-      }
-
-      if (cfg.killSwitchActive) {
-        return {
-          kind: "rejected" as const,
-          response: executeJson(
-            {
-              ok: false,
-              error:
-                "کلید توقف اضطراری (Kill-Switch) فعال است! برای ثبت سفارش جدید ابتدا قفل ایمنی را از نوار بالا باز کنید.",
-            },
-            { status: 403 },
-          ),
-        };
-      }
-
-      if (
-        !isSafeConfigIrtAmount(cfg.defaultCapitalIrt, MIN_EXCHANGE_CAPITAL_IRT) ||
-        !isSafeConfigIrtAmount(cfg.maxOrderCapitalIrt, MIN_EXCHANGE_CAPITAL_IRT) ||
-        !isSafeConfigIrtAmount(cfg.dailyMaxLossIrt, 5_000)
-      ) {
-        return {
-          kind: "rejected" as const,
-          response: executeJson(
-            { ok: false, code: "INVALID_STORED_RISK_CONFIG", error: "مقادیر ذخیره‌شدهٔ سپر ریسک معتبر نیستند؛ اجرا متوقف شد." },
-            { status: 503 },
-          ),
-        };
-      }
-
-      if (input.capitalIrt === undefined || input.capitalIrt === null || input.capitalIrt === "") {
-        try {
-          paperNumbers = normalizePaperExecutionNumbers(input, {
-            minCapitalIrt: MIN_EXCHANGE_CAPITAL_IRT,
-            defaultCapitalIrt: cfg.defaultCapitalIrt,
-          });
-        } catch (error) {
-          const response = paperValidationErrorResponse(error);
-          if (response) return { kind: "rejected" as const, response };
-          throw error;
-        }
-      }
-      const requestedCap = paperNumbers.capitalIrt;
-      if (requestedCap > cfg.maxOrderCapitalIrt) {
-        return {
-          kind: "rejected" as const,
-          response: executeJson(
-            {
-              ok: false,
-              error: `سرمایه درخواستی (${formatInt(requestedCap)} ت) بیشتر از سقف مجاز هر سفارش (${formatInt(cfg.maxOrderCapitalIrt)} ت) در سپر مدیریت ریسک است.`,
-            },
-            { status: 400 },
-          ),
-        };
-      }
-
-      // The config-row lock serializes competing route calls, so this aggregate
-      // includes each prior committed simulation before another request can pass.
-      const dayAgo = new Date(Date.now() - 24 * 3600 * 1000);
-      const [dailyPnl] = await transaction
-        .select({ pnl24h: sql<number>`coalesce(sum(${arbixExecutions.netProfitIrt}), 0)` })
-        .from(arbixExecutions)
-        .where(and(
-          gte(arbixExecutions.executedAt, dayAgo),
-          eq(arbixExecutions.mode, "PAPER"),
-          eq(arbixExecutions.status, "SIMULATED"),
-        ));
-      const pnl24h = dailyPnl?.pnl24h;
-      if (typeof pnl24h !== "number" || !Number.isFinite(pnl24h)) {
-        throw new Error("Daily PAPER P&L aggregate is unavailable or invalid");
-      }
-      if (pnl24h <= -Math.abs(cfg.dailyMaxLossIrt)) {
-        return {
-          kind: "rejected" as const,
-          response: executeJson(
-            {
-              ok: false,
-              error: `سپر محافظ ضرر روزانه فعال شده است (زیان ۲۴ ساعت اخیر به سقف ${formatInt(cfg.dailyMaxLossIrt)} تومان رسیده است).`,
-            },
-            { status: 403 },
-          ),
-        };
-      }
+      // Owner authentication is enforced by src/proxy.ts; LIVE stays fail-closed.
+      const cfg = assessment.config;
+      const mode = "PAPER" as const;
+      const paperNumbers = assessment.numbers;
 
       const { strategyType, strategyLabel, path, coin } = paperNumbers;
       const capitalIrt = paperNumbers.capitalIrt;

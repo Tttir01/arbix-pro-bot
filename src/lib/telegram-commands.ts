@@ -1,8 +1,5 @@
 import { db } from "@/db";
-import {
-  arbixConfig,
-  arbixExecutions,
-} from "@/db/schema";
+import { arbixConfig } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { loadArbixWorkspace } from "./workspace-data";
 import {
@@ -23,6 +20,7 @@ import {
 import { resolveEffectiveCredentials } from "./vault";
 import { normalizeHttpsBaseUrl, normalizeHttpsOrigin } from "./config-validation";
 import { cancelResponseBody, readBoundedJson } from "./bounded-json";
+import { recordTelegramPaperExecution } from "./telegram-paper-execution";
 
 export const ARBIX_INLINE_MENU: TelegramInlineButton[][] = [
   [
@@ -371,45 +369,48 @@ export async function processArbixBotCommand(
       if (!best || best.netProfitIrt <= 0) {
         replyText = `⛔️ شبیه‌سازی انجام نشد؛ سیگنال به‌علت تأییدنشدن تازگی منبع/L2 منتشر نشده است. محاسبات PAPER سرکوب‌شده: ${workspace.snapshot.stats.suppressedOpportunityCount}.`;
       } else {
-        const execMs = Math.max(155, best.estimatedExecutionMs - 6);
-        // PAPER only writes a simulation journal entry; it never mutates the
-        // read-only exchange balance snapshot.
-
-        const [inserted] = await db
-          .insert(arbixExecutions)
-          .values({
-            mode: "PAPER",
-            strategyType: best.strategyType,
-            strategyLabel: best.strategyLabel,
-            path: best.path,
-            coin: best.coin,
-            capitalIrt: best.capitalIrt,
-            grossProfitIrt: best.grossProfitIrt,
-            totalFeeIrt: best.totalFeeIrt,
-            slippageIrt: best.slippageIrt,
-            netProfitIrt: best.netProfitIrt,
-            netProfitPct: Number(best.netProfitPct.toFixed(2)),
-            executionMs: execMs,
-            status: "SIMULATED",
-            legsJson: JSON.stringify(best.legs),
-            exchangeOrderIdsJson: "[]",
-            telegramSent: true,
-            telegramStatus: "SIMULATED",
-          })
-          .returning();
-
-        replyText = buildArbixTelegramReport({
-          mode: "PAPER",
-          strategyLabel: inserted.strategyLabel,
-          path: inserted.path,
-          capitalIrt: inserted.capitalIrt,
-          netProfitIrt: inserted.netProfitIrt,
-          netProfitPct: inserted.netProfitPct,
-          totalFeeIrt: inserted.totalFeeIrt,
-          slippageIrt: inserted.slippageIrt,
-          executionMs: inserted.executionMs,
-          status: inserted.status,
+        // Recheck current mode, kill switch, order cap, and rolling loss under a
+        // config-row lock; this confirmation must not trust the earlier snapshot.
+        const result = await recordTelegramPaperExecution(db, {
+          strategyType: best.strategyType,
+          strategyLabel: best.strategyLabel,
+          path: best.path,
+          coin: best.coin,
+          capitalIrt: best.capitalIrt,
+          grossProfitIrt: best.grossProfitIrt,
+          totalFeeIrt: best.totalFeeIrt,
+          slippageIrt: best.slippageIrt,
+          netProfitIrt: best.netProfitIrt,
+          estimatedExecutionMs: Math.max(155, best.estimatedExecutionMs - 6),
+          legs: best.legs,
         });
+
+        if (result.kind === "rejected") {
+          const rejectionText: Record<typeof result.rejection.reason, string> = {
+            LIVE_EXECUTION_LOCKED: "⛔️ اجرای LIVE قفل است؛ شبیه‌سازی از راه تلگرام انجام نشد.",
+            CONFIGURATION_UNAVAILABLE: "⛔️ پیکربندی اجرا در دسترس نیست؛ شبیه‌سازی انجام نشد.",
+            KILL_SWITCH_ACTIVE: "⛔️ سپر توقف اضطراری فعال است؛ شبیه‌سازی انجام نشد.",
+            INVALID_STORED_RISK_CONFIG: "⛔️ تنظیمات سپر ریسک نامعتبر است؛ شبیه‌سازی انجام نشد.",
+            ORDER_CAP_EXCEEDED: "⛔️ سرمایهٔ سیگنال از سقف هر سفارش بیشتر است؛ شبیه‌سازی انجام نشد.",
+            DAILY_LOSS_LIMIT: "⛔️ سقف زیان ۲۴ ساعت اخیر فعال است؛ شبیه‌سازی انجام نشد.",
+            INVALID_EXECUTION: "⛔️ داده‌های سیگنال برای شبیه‌سازی معتبر نیستند.",
+          };
+          replyText = rejectionText[result.rejection.reason];
+        } else {
+          const inserted = result.execution;
+          replyText = buildArbixTelegramReport({
+            mode: "PAPER",
+            strategyLabel: inserted.strategyLabel,
+            path: inserted.path,
+            capitalIrt: inserted.capitalIrt,
+            netProfitIrt: inserted.netProfitIrt,
+            netProfitPct: inserted.netProfitPct,
+            totalFeeIrt: inserted.totalFeeIrt,
+            slippageIrt: inserted.slippageIrt,
+            executionMs: inserted.executionMs,
+            status: inserted.status,
+          });
+        }
       }
     }
   } else {

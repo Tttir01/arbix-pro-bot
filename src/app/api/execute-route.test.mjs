@@ -9,6 +9,7 @@ const { drizzle } = await import("drizzle-orm/pglite");
 const { eq, sql } = await import("drizzle-orm");
 const schema = await import("../../db/schema.ts");
 const { initializeAppSchema } = await import("../../lib/schema-initializer.ts");
+const { recordTelegramPaperExecution } = await import("../../lib/telegram-paper-execution.ts");
 
 function request(body, contentType = "application/json") {
   return new Request("http://arbix.test/api/execute", {
@@ -256,6 +257,58 @@ test("concurrent PAPER executions serialize risk checks with their journal inser
       .from(schema.arbixExecutions)
       .where(eq(schema.arbixExecutions.mode, "PAPER"));
     assert.equal(persisted[0].count, 2, "only the first request crossing the loss boundary is recorded");
+  } finally {
+    await pglite.close();
+  }
+});
+
+test("API and Telegram PAPER requests share one serialized loss-limit boundary", async () => {
+  const pglite = new PGlite();
+  await initializeAppSchema({ query: (statement) => pglite.exec(statement) });
+  const database = drizzle(pglite, { schema });
+  try {
+    await database.insert(schema.arbixConfig).values({
+      defaultCapitalIrt: 100_000,
+      maxOrderCapitalIrt: 500_000,
+      dailyMaxLossIrt: 5_000,
+      telegramAutoSend: false,
+    });
+    await database.insert(schema.arbixExecutions).values({
+      mode: "PAPER",
+      strategyType: "twoway",
+      strategyLabel: "cross-channel fixture",
+      path: "IRT -> BTC",
+      coin: "BTC",
+      capitalIrt: 100_000,
+      grossProfitIrt: -4_000,
+      totalFeeIrt: 0,
+      slippageIrt: 0,
+      netProfitIrt: -4_000,
+      netProfitPct: -4,
+      executionMs: 1,
+      status: "SIMULATED",
+      telegramSent: false,
+      telegramStatus: "SIMULATED",
+    });
+
+    const [apiResponse, telegramResult] = await Promise.all([
+      executePost(request(JSON.stringify({ grossProfitIrt: -1_000 })), {
+        database,
+        ensureSeeded: async () => {},
+      }),
+      recordTelegramPaperExecution(database, { grossProfitIrt: -1_000 }),
+    ]);
+    const apiAllowed = apiResponse.status === 200;
+    const telegramAllowed = telegramResult.kind === "executed";
+    assert.equal(Number(apiAllowed) + Number(telegramAllowed), 1);
+    if (!apiAllowed) assert.equal(apiResponse.status, 403);
+    if (!telegramAllowed) assert.equal(telegramResult.rejection.reason, "DAILY_LOSS_LIMIT");
+
+    const persisted = await database
+      .select({ count: sql`count(*)::int` })
+      .from(schema.arbixExecutions)
+      .where(eq(schema.arbixExecutions.mode, "PAPER"));
+    assert.equal(persisted[0].count, 2);
   } finally {
     await pglite.close();
   }
