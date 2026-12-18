@@ -1,3 +1,4 @@
+import { safeErrorCategory } from "@/lib/safe-error";
 import { NextRequest, NextResponse } from "next/server";
 import { createPublicKey, verify as verifySignature } from "crypto";
 import { eq } from "drizzle-orm";
@@ -6,6 +7,8 @@ import { arbixConfig, exchangeBalances } from "@/db/schema";
 import { ensureArbixSeeded } from "@/lib/seed";
 import { resolveEffectiveCredentials } from "@/lib/vault";
 import { createNobitexApiKeyHeaders } from "@/lib/nobitex-api-key";
+import { parseNobitexWallets, parseWallexBalanceMap } from "@/lib/external-balance-validation";
+import { cancelResponseBody, readBoundedJson } from "@/lib/bounded-json";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -13,23 +16,27 @@ export const maxDuration = 60;
 async function authorizationFailure(request: NextRequest): Promise<string | null> {
   const authorization = (request.headers.get("authorization") ?? "").trim();
   const token = authorization.toLowerCase().startsWith("bearer ") ? authorization.slice(7).trim() : "";
+  if (token.length > 16_384) return "token_too_large";
   const parts = token.split(".");
-  if (parts.length !== 3) return "malformed_token";
+  if (parts.length !== 3 || parts.some((part) => !/^[A-Za-z0-9_-]+$/.test(part))) return "malformed_token";
 
   try {
-    const header = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8"));
-    const claims = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
-    if (header.alg !== "RS256" || typeof header.kid !== "string") return "invalid_token_header";
+    const header: unknown = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8"));
+    const claims: unknown = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    if (!header || typeof header !== "object" || Array.isArray(header) || !claims || typeof claims !== "object" || Array.isArray(claims)) return "invalid_token_payload";
+    const tokenHeader = header as Record<string, unknown>;
+    const tokenClaims = claims as Record<string, unknown>;
+    if (tokenHeader.alg !== "RS256" || typeof tokenHeader.kid !== "string" || tokenHeader.kid.length < 1 || tokenHeader.kid.length > 256) return "invalid_token_header";
 
     const now = Math.floor(Date.now() / 1000);
     const failedClaims = [
-      claims.iss !== "https://token.actions.githubusercontent.com" && "issuer",
-      claims.aud !== "arbix-pro-wallet-sync" && "audience",
-      claims.repository !== "Tttir01/arbix-pro-bot" && "repository",
-      claims.ref !== "refs/heads/main" && "ref",
-      !["schedule", "workflow_dispatch"].includes(claims.event_name) && "event",
-      (!Number.isFinite(claims.exp) || claims.exp <= now) && "expiration",
-      (!Number.isFinite(claims.iat) || claims.iat > now + 60 || now - claims.iat > 600) && "issued_at",
+      tokenClaims.iss !== "https://token.actions.githubusercontent.com" && "issuer",
+      tokenClaims.aud !== "arbix-pro-wallet-sync" && "audience",
+      tokenClaims.repository !== "Tttir01/arbix-pro-bot" && "repository",
+      tokenClaims.ref !== "refs/heads/main" && "ref",
+      (typeof tokenClaims.event_name !== "string" || !["schedule", "workflow_dispatch"].includes(tokenClaims.event_name)) && "event",
+      (typeof tokenClaims.exp !== "number" || !Number.isFinite(tokenClaims.exp) || tokenClaims.exp <= now) && "expiration",
+      (typeof tokenClaims.iat !== "number" || !Number.isFinite(tokenClaims.iat) || tokenClaims.iat > now + 60 || now - tokenClaims.iat > 600) && "issued_at",
     ].filter(Boolean);
     if (failedClaims.length) {
       console.warn("Wallet bridge OIDC claim checks failed:", failedClaims.join(","));
@@ -37,12 +44,20 @@ async function authorizationFailure(request: NextRequest): Promise<string | null
     }
 
     const jwksResponse = await fetch("https://token.actions.githubusercontent.com/.well-known/jwks", {
+      redirect: "error",
       cache: "no-store",
       signal: AbortSignal.timeout(10000),
     });
     if (!jwksResponse.ok) return "jwks_unavailable";
-    const jwks = await jwksResponse.json();
-    const jwk = (jwks.keys ?? []).find((key: any) => key.kid === header.kid && key.kty === "RSA");
+    const parsedJwks = await readBoundedJson(jwksResponse, 128 * 1024);
+    if (!parsedJwks.ok || !parsedJwks.value || typeof parsedJwks.value !== "object" || Array.isArray(parsedJwks.value)) return "jwks_invalid";
+    const keys = (parsedJwks.value as { keys?: unknown }).keys;
+    if (!Array.isArray(keys) || keys.length > 32) return "jwks_invalid";
+    const jwk = keys.find((key: any) =>
+      key && typeof key === "object" && key.kid === tokenHeader.kid && key.kty === "RSA" &&
+      key.alg === "RS256" && key.use === "sig" && typeof key.n === "string" &&
+      /^[A-Za-z0-9_-]{300,1400}$/.test(key.n) && key.e === "AQAB"
+    );
     if (!jwk) return "signing_key_not_found";
 
     const publicKey = createPublicKey({ key: jwk, format: "jwk" });
@@ -58,30 +73,24 @@ async function authorizationFailure(request: NextRequest): Promise<string | null
   }
 }
 
-type Balance = { exchange: "wallex" | "nobitex"; asset: string; free: number; locked: number };
-
-function validBalance(item: Balance): boolean {
-  return /^[A-Z0-9]{2,15}$/.test(item.asset) &&
-    Number.isFinite(item.free) && item.free >= 0 &&
-    Number.isFinite(item.locked) && item.locked >= 0;
-}
+type Balance = Awaited<ReturnType<typeof parseWallexBalanceMap>>[number];
 
 async function readWallex(apiKey: string): Promise<Balance[]> {
   const response = await fetch("https://api.wallex.ir/v1/account/balances", {
     method: "GET",
     headers: { "X-API-Key": apiKey, Accept: "application/json" },
+    redirect: "error",
     cache: "no-store",
     signal: AbortSignal.timeout(20000),
   });
-  if (!response.ok) throw new Error("Wallex HTTP " + response.status);
-  const data = await response.json();
-  const map = data?.result?.balances ?? {};
-  return Object.entries(map).map(([symbol, raw]: [string, any]) => ({
-    exchange: "wallex" as const,
-    asset: symbol.toUpperCase() === "TMN" ? "IRT" : symbol.toUpperCase(),
-    free: Number(raw?.value ?? 0),
-    locked: Number(raw?.locked ?? 0),
-  })).filter(validBalance);
+  if (!response.ok) {
+    cancelResponseBody(response);
+    throw new Error("Wallex HTTP " + response.status);
+  }
+  const parsedResponse = await readBoundedJson(response, 1024 * 1024);
+  if (!parsedResponse.ok) throw new Error("Wallex returned invalid or oversized balance data");
+  const data = parsedResponse.value as { result?: { balances?: unknown } };
+  return parseWallexBalanceMap(data?.result?.balances);
 }
 
 type NobitexCredentials = {
@@ -116,24 +125,19 @@ async function readNobitex(credentials: NobitexCredentials): Promise<Balance[]> 
   const response = await fetch("https://apiv2.nobitex.ir" + path, {
     method: "GET",
     headers,
+    redirect: "error",
     cache: "no-store",
     signal: AbortSignal.timeout(20000),
   });
-  if (!response.ok) throw new Error("Nobitex HTTP " + response.status);
-  const data = await response.json();
-  if (data?.status !== "ok" || !Array.isArray(data?.wallets)) {
-    throw new Error("Nobitex returned an invalid wallet-list response");
+  if (!response.ok) {
+    cancelResponseBody(response);
+    throw new Error("Nobitex HTTP " + response.status);
   }
-  return data.wallets.map((wallet: any) => {
-    const currency = String(wallet?.currency ?? "").toUpperCase();
-    const divisor = currency === "RLS" ? 10 : 1;
-    return {
-      exchange: "nobitex" as const,
-      asset: currency === "RLS" ? "IRT" : currency,
-      free: Number(wallet?.activeBalance ?? 0) / divisor,
-      locked: Number(wallet?.blockedBalance ?? 0) / divisor,
-    };
-  }).filter(validBalance);
+  const parsedResponse = await readBoundedJson(response, 1024 * 1024);
+  if (!parsedResponse.ok) throw new Error("Nobitex returned invalid or oversized wallet data");
+  const data = parsedResponse.value as { status?: unknown; wallets?: unknown };
+  if (data?.status !== "ok") throw new Error("Nobitex returned an invalid wallet-list response");
+  return parseNobitexWallets(data.wallets);
 }
 
 type ExchangeSnapshot = { exchange: Balance["exchange"]; balances: Balance[] };
@@ -226,7 +230,7 @@ export async function POST(request: NextRequest) {
       errors,
     }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
-    console.error("POST /api/bridge/sync error:", error);
+    console.error("POST /api/bridge/sync error:", safeErrorCategory(error));
     return NextResponse.json({ ok: false, error: "Wallet sync failed" }, { status: 500, headers: { "Cache-Control": "no-store" } });
   }
 }

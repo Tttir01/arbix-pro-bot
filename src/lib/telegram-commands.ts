@@ -1,8 +1,5 @@
 import { db } from "@/db";
-import {
-  arbixConfig,
-  arbixExecutions,
-} from "@/db/schema";
+import { arbixConfig } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { loadArbixWorkspace } from "./workspace-data";
 import {
@@ -21,6 +18,9 @@ import {
   MIN_EXCHANGE_CAPITAL_IRT,
 } from "./format";
 import { resolveEffectiveCredentials } from "./vault";
+import { normalizeHttpsBaseUrl, normalizeHttpsOrigin } from "./config-validation";
+import { cancelResponseBody, readBoundedJson } from "./bounded-json";
+import { recordTelegramPaperExecution } from "./telegram-paper-execution";
 
 export const ARBIX_INLINE_MENU: TelegramInlineButton[][] = [
   [
@@ -369,45 +369,48 @@ export async function processArbixBotCommand(
       if (!best || best.netProfitIrt <= 0) {
         replyText = `⛔️ شبیه‌سازی انجام نشد؛ سیگنال به‌علت تأییدنشدن تازگی منبع/L2 منتشر نشده است. محاسبات PAPER سرکوب‌شده: ${workspace.snapshot.stats.suppressedOpportunityCount}.`;
       } else {
-        const execMs = Math.max(155, best.estimatedExecutionMs - 6);
-        // PAPER only writes a simulation journal entry; it never mutates the
-        // read-only exchange balance snapshot.
-
-        const [inserted] = await db
-          .insert(arbixExecutions)
-          .values({
-            mode: "PAPER",
-            strategyType: best.strategyType,
-            strategyLabel: best.strategyLabel,
-            path: best.path,
-            coin: best.coin,
-            capitalIrt: best.capitalIrt,
-            grossProfitIrt: best.grossProfitIrt,
-            totalFeeIrt: best.totalFeeIrt,
-            slippageIrt: best.slippageIrt,
-            netProfitIrt: best.netProfitIrt,
-            netProfitPct: Number(best.netProfitPct.toFixed(2)),
-            executionMs: execMs,
-            status: "SIMULATED",
-            legsJson: JSON.stringify(best.legs),
-            exchangeOrderIdsJson: "[]",
-            telegramSent: true,
-            telegramStatus: "SIMULATED",
-          })
-          .returning();
-
-        replyText = buildArbixTelegramReport({
-          mode: "PAPER",
-          strategyLabel: inserted.strategyLabel,
-          path: inserted.path,
-          capitalIrt: inserted.capitalIrt,
-          netProfitIrt: inserted.netProfitIrt,
-          netProfitPct: inserted.netProfitPct,
-          totalFeeIrt: inserted.totalFeeIrt,
-          slippageIrt: inserted.slippageIrt,
-          executionMs: inserted.executionMs,
-          status: inserted.status,
+        // Recheck current mode, kill switch, order cap, and rolling loss under a
+        // config-row lock; this confirmation must not trust the earlier snapshot.
+        const result = await recordTelegramPaperExecution(db, {
+          strategyType: best.strategyType,
+          strategyLabel: best.strategyLabel,
+          path: best.path,
+          coin: best.coin,
+          capitalIrt: best.capitalIrt,
+          grossProfitIrt: best.grossProfitIrt,
+          totalFeeIrt: best.totalFeeIrt,
+          slippageIrt: best.slippageIrt,
+          netProfitIrt: best.netProfitIrt,
+          estimatedExecutionMs: Math.max(155, best.estimatedExecutionMs - 6),
+          legs: best.legs,
         });
+
+        if (result.kind === "rejected") {
+          const rejectionText: Record<typeof result.rejection.reason, string> = {
+            LIVE_EXECUTION_LOCKED: "⛔️ اجرای LIVE قفل است؛ شبیه‌سازی از راه تلگرام انجام نشد.",
+            CONFIGURATION_UNAVAILABLE: "⛔️ پیکربندی اجرا در دسترس نیست؛ شبیه‌سازی انجام نشد.",
+            KILL_SWITCH_ACTIVE: "⛔️ سپر توقف اضطراری فعال است؛ شبیه‌سازی انجام نشد.",
+            INVALID_STORED_RISK_CONFIG: "⛔️ تنظیمات سپر ریسک نامعتبر است؛ شبیه‌سازی انجام نشد.",
+            ORDER_CAP_EXCEEDED: "⛔️ سرمایهٔ سیگنال از سقف هر سفارش بیشتر است؛ شبیه‌سازی انجام نشد.",
+            DAILY_LOSS_LIMIT: "⛔️ سقف زیان ۲۴ ساعت اخیر فعال است؛ شبیه‌سازی انجام نشد.",
+            INVALID_EXECUTION: "⛔️ داده‌های سیگنال برای شبیه‌سازی معتبر نیستند.",
+          };
+          replyText = rejectionText[result.rejection.reason];
+        } else {
+          const inserted = result.execution;
+          replyText = buildArbixTelegramReport({
+            mode: "PAPER",
+            strategyLabel: inserted.strategyLabel,
+            path: inserted.path,
+            capitalIrt: inserted.capitalIrt,
+            netProfitIrt: inserted.netProfitIrt,
+            netProfitPct: inserted.netProfitPct,
+            totalFeeIrt: inserted.totalFeeIrt,
+            slippageIrt: inserted.slippageIrt,
+            executionMs: inserted.executionMs,
+            status: inserted.status,
+          });
+        }
       }
     }
   } else {
@@ -425,17 +428,17 @@ export async function processArbixBotCommand(
     ].join("\n");
   }
 
-  const webAppRow: TelegramInlineButton[][] =
-    publicBaseUrl && publicBaseUrl.startsWith("https://")
-      ? [
-          [
-            {
-              text: "📱 ورود بدون لاگین به داشبورد (Mini-App)",
-              web_app: { url: publicBaseUrl },
-            },
-          ],
-        ]
-      : [];
+  const safePublicBaseUrl = normalizeHttpsOrigin(publicBaseUrl);
+  const webAppRow: TelegramInlineButton[][] = safePublicBaseUrl
+    ? [
+        [
+          {
+            text: "📱 ورود بدون لاگین به داشبورد (Mini-App)",
+            web_app: { url: safePublicBaseUrl },
+          },
+        ],
+      ]
+    : [];
 
   const finalKeyboard = customInlineKeyboard
     ? customInlineKeyboard
@@ -488,21 +491,28 @@ export async function pollAuthorizedTelegramUpdates(
     const creds = resolveEffectiveCredentials(cfg);
     if (!creds.telegramBotToken || !creds.telegramChatId) return;
 
-    const apiBase = (
+    const apiBase = normalizeHttpsBaseUrl(
       cfg.telegramApiBaseUrl?.trim() ||
       process.env.TELEGRAM_API_BASE_URL?.trim() ||
       "https://api.telegram.org"
-    ).replace(/\/+$/, "");
+    );
+    if (!apiBase) return;
     const offset = cfg.lastTelegramUpdateId > 0 ? cfg.lastTelegramUpdateId + 1 : 0;
     const url = `${apiBase}/bot${creds.telegramBotToken}/getUpdates?offset=${offset}&limit=8&timeout=0`;
 
     const res = await fetch(url, {
+      redirect: "error",
       signal: AbortSignal.timeout(2200),
       cache: "no-store",
     });
-    if (!res.ok) return;
+    if (!res.ok) {
+      cancelResponseBody(res);
+      return;
+    }
 
-    const json = (await res.json()) as {
+    const parsed = await readBoundedJson(res, 512 * 1024);
+    if (!parsed.ok || !parsed.value || typeof parsed.value !== "object" || Array.isArray(parsed.value)) return;
+    const json = parsed.value as {
       ok?: boolean;
       result?: Array<{
         update_id: number;
@@ -521,7 +531,7 @@ export async function pollAuthorizedTelegramUpdates(
       }>;
     };
 
-    if (!json.ok || !Array.isArray(json.result) || json.result.length === 0) {
+    if (!json.ok || !Array.isArray(json.result) || json.result.length === 0 || json.result.length > 8) {
       return;
     }
 

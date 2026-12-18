@@ -13,6 +13,7 @@ import {
   summarizeMarketDataQuality,
   type MarketDataQuality,
 } from "./market-data-quality";
+import { cancelResponseBody, readBoundedJson } from "./bounded-json";
 
 export type ExchangeId = "wallex" | "nobitex";
 
@@ -223,6 +224,12 @@ interface CachedSpotFeed {
 
 let cachedFeed: CachedSpotFeed | null = null;
 
+async function readBoundedMarketJson(response: Response): Promise<unknown> {
+  const parsed = await readBoundedJson(response, 2 * 1024 * 1024);
+  if (!parsed.ok) throw new Error("Market data response was invalid or oversized");
+  return parsed.value;
+}
+
 function wave(seed: string, bucket: number): number {
   let h = 2166136261;
   for (let i = 0; i < seed.length; i++) {
@@ -309,25 +316,38 @@ async function fetchHybridSpotPrices(
 
   const [kucoinRes, wallexRes, nobitexRes] = await Promise.allSettled([
     fetch("https://api.kucoin.com/api/v1/market/allTickers", {
+      redirect: "error",
       signal: AbortSignal.timeout(2200),
       cache: "no-store",
     }),
     fetch(`${cleanWlx}/v1/markets`, {
+      redirect: "error",
       signal: AbortSignal.timeout(1300),
       cache: "no-store",
+    }).then((response) => {
+      wallexLatencyMs = Math.max(8, Date.now() - tWlx);
+      return response;
     }),
     fetch(
       `${cleanNbx}/market/stats?srcCurrency=${srcList}&dstCurrency=rls,usdt`,
       {
+        redirect: "error",
         signal: AbortSignal.timeout(1300),
         cache: "no-store",
       }
-    ),
+    ).then((response) => {
+      nobitexLatencyMs = Math.max(8, Date.now() - tNbx);
+      return response;
+    }),
   ]);
+
+  for (const result of [kucoinRes, wallexRes, nobitexRes]) {
+    if (result.status === "fulfilled" && !result.value.ok) cancelResponseBody(result.value);
+  }
 
   if (kucoinRes.status === "fulfilled" && kucoinRes.value.ok) {
     try {
-      const json = (await kucoinRes.value.json()) as {
+      const json = (await readBoundedMarketJson(kucoinRes.value)) as {
         data?: {
           ticker?: Array<{
             symbol?: string;
@@ -352,9 +372,8 @@ async function fetchHybridSpotPrices(
 
   // Parse Native Wallex /v1/markets (100% live when hosted on Iranian server!)
   if (wallexRes.status === "fulfilled" && wallexRes.value.ok) {
-    wallexLatencyMs = Math.max(8, Date.now() - tWlx);
     try {
-      const json = (await wallexRes.value.json()) as {
+      const json = (await readBoundedMarketJson(wallexRes.value)) as {
         result?: {
           symbols?: Record<
             string,
@@ -407,9 +426,8 @@ async function fetchHybridSpotPrices(
 
   // Parse Native Nobitex /market/stats (100% live when hosted on Iranian server!)
   if (nobitexRes.status === "fulfilled" && nobitexRes.value.ok) {
-    nobitexLatencyMs = Math.max(8, Date.now() - tNbx);
     try {
-      const json = (await nobitexRes.value.json()) as {
+      const json = (await readBoundedMarketJson(nobitexRes.value)) as {
         stats?: Record<
           string,
           { bestBuy?: string; bestSell?: string; latest?: string }
@@ -623,8 +641,8 @@ export async function computeArbixSnapshot(
     },
   };
 
-  // Populate COIN/USDT and COIN/IRT books:
-  // When running on an Iranian Server (or Iran Bridge), uses 100% REAL Wallex & Nobitex orderbooks!
+  // Build indicative ticker-based books. Missing quotes use modeled values; all
+  // depth below is synthetic, never exchange-provided L2 order-book depth.
   for (const coin of ARBIX_COINS) {
     const liveSpot = feed.spotUsdt[coin.symbol];
     const globalMidUsdt = liveSpot

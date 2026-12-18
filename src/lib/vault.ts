@@ -2,12 +2,19 @@ import crypto from "crypto";
 
 const ENC_PREFIX = "enc:v1:";
 
+const LEGACY_DEMO_VAULT_SEED = "change-this-to-a-strong-random-secret-key-2026";
+
+export function isVaultKeyConfigured(): boolean {
+  const secret = process.env.ARBIX_VAULT_SECRET ?? "";
+  return Buffer.byteLength(secret, "utf8") >= 32 && secret !== LEGACY_DEMO_VAULT_SEED;
+}
+
 function getVaultKey(): Buffer {
-  const secretSeed =
-    process.env.ARBIX_VAULT_SECRET ||
-    process.env.DATABASE_URL ||
-    "arbix-pro-default-vault-seed-2026";
-  return crypto.createHash("sha256").update(secretSeed).digest();
+  const secret = process.env.ARBIX_VAULT_SECRET ?? "";
+  if (!isVaultKeyConfigured()) {
+    throw new Error("A unique ARBIX_VAULT_SECRET of at least 32 bytes is required");
+  }
+  return crypto.createHash("sha256").update(secret).digest();
 }
 
 /**
@@ -16,7 +23,6 @@ function getVaultKey(): Buffer {
 export function encryptSecret(plainText?: string | null): string {
   const clean = (plainText ?? "").trim();
   if (!clean) return "";
-  if (clean.startsWith(ENC_PREFIX)) return clean;
 
   const key = getVaultKey();
   const iv = crypto.randomBytes(12);
@@ -42,15 +48,19 @@ export function decryptSecret(storedValue?: string | null): string {
 
   try {
     const payload = raw.slice(ENC_PREFIX.length);
-    const [ivHex, tagHex, dataHex] = payload.split(":");
-    if (!ivHex || !tagHex || !dataHex) return "";
-
-    const key = getVaultKey();
+    const parts = payload.split(":");
+    if (parts.length !== 3 || parts.some((part) => !/^(?:[0-9a-f]{2})+$/i.test(part))) {
+      throw new Error("malformed payload");
+    }
+    const [ivHex, tagHex, dataHex] = parts;
     const iv = Buffer.from(ivHex, "hex");
     const authTag = Buffer.from(tagHex, "hex");
     const encrypted = Buffer.from(dataHex, "hex");
+    if (iv.length !== 12 || authTag.length !== 16 || encrypted.length === 0) {
+      throw new Error("malformed payload");
+    }
 
-    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    const decipher = crypto.createDecipheriv("aes-256-gcm", getVaultKey(), iv);
     decipher.setAuthTag(authTag);
     const decrypted = Buffer.concat([
       decipher.update(encrypted),
@@ -58,7 +68,9 @@ export function decryptSecret(storedValue?: string | null): string {
     ]);
     return decrypted.toString("utf8").trim();
   } catch {
-    return "";
+    // Never treat failed authenticated decryption as an absent value: callers
+    // must not silently fall back to a different environment credential.
+    throw new Error("Unable to decrypt stored vault secret; verify ARBIX_VAULT_SECRET");
   }
 }
 

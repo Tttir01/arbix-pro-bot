@@ -9,7 +9,7 @@ import {
 import crypto from "crypto";
 import { count, eq } from "drizzle-orm";
 import { buildArbixTelegramReport } from "./format";
-import { encryptSecret } from "./vault";
+import { decryptSecret, encryptSecret } from "./vault";
 import { ensureSchemaTablesExist } from "./auto-migrate";
 
 let seedInFlight: Promise<void> | null = null;
@@ -48,24 +48,28 @@ export async function ensureArbixSeeded(): Promise<void> {
       } else {
         // Ensure existing Chat ID, Bot Token, and API keys are encrypted at rest in DB
         const row = existingConfigs[0];
+        const storedTgToken = (row.telegramBotToken ?? "").trim();
+        const storedTgChat = (row.telegramChatId ?? "").trim();
+        const storedWlx = (row.wallexApiKey ?? "").trim();
+        const storedNbx = (row.nobitexApiToken ?? "").trim();
         const rawTgToken =
-          (row.telegramBotToken ?? "").trim() ||
+          (storedTgToken.startsWith("enc:v1:") ? decryptSecret(storedTgToken) : storedTgToken) ||
           (process.env.TELEGRAM_BOT_TOKEN ?? "").trim();
         const rawTgChat =
-          (row.telegramChatId ?? "").trim() ||
+          (storedTgChat.startsWith("enc:v1:") ? decryptSecret(storedTgChat) : storedTgChat) ||
           (process.env.TELEGRAM_CHAT_ID ?? "").trim();
         const rawWlx =
-          (row.wallexApiKey ?? "").trim() ||
+          (storedWlx.startsWith("enc:v1:") ? decryptSecret(storedWlx) : storedWlx) ||
           (process.env.WALLEX_API_KEY ?? "").trim();
         const rawNbx =
-          (row.nobitexApiToken ?? "").trim() ||
+          (storedNbx.startsWith("enc:v1:") ? decryptSecret(storedNbx) : storedNbx) ||
           (process.env.NOBITEX_API_TOKEN ?? "").trim();
 
         const needsVaultUpgrade =
-          (rawTgToken && !row.telegramBotToken?.startsWith("enc:v1:")) ||
-          (rawTgChat && !row.telegramChatId?.startsWith("enc:v1:")) ||
-          (rawWlx && !row.wallexApiKey?.startsWith("enc:v1:")) ||
-          (rawNbx && !row.nobitexApiToken?.startsWith("enc:v1:"));
+          (rawTgToken && !storedTgToken.startsWith("enc:v1:")) ||
+          (rawTgChat && !storedTgChat.startsWith("enc:v1:")) ||
+          (rawWlx && !storedWlx.startsWith("enc:v1:")) ||
+          (rawNbx && !storedNbx.startsWith("enc:v1:"));
 
         const needsBridgeToken = !(row.bridgeAuthToken ?? "").trim();
         if (needsVaultUpgrade || needsBridgeToken) {

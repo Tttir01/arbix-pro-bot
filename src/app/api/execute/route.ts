@@ -1,10 +1,12 @@
+import { safeErrorCategory } from "@/lib/safe-error";
+import { readBoundedBytes } from "@/lib/bounded-json";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import {
   arbixConfig,
   arbixExecutions,
 } from "@/db/schema";
-import { eq, gte } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { ensureArbixSeeded } from "@/lib/seed";
 import {
   buildArbixTelegramReport,
@@ -12,156 +14,233 @@ import {
   MIN_EXCHANGE_CAPITAL_IRT,
 } from "@/lib/format";
 import { dispatchTelegramMessage } from "@/lib/telegram";
-import { LiveLegInput } from "@/lib/exchange-clients";
+import {
+  normalizePaperExecutionNumbers,
+  PaperExecutionValidationError,
+} from "@/lib/paper-execution-validation";
+import { assessPaperExecutionRisk, PaperRiskRejection } from "@/lib/paper-execution-risk";
 
 export const dynamic = "force-dynamic";
 
-export async function POST(request: NextRequest) {
-  try {
-    await ensureArbixSeeded();
-    const body = await request.json();
+const MAX_EXECUTE_REQUEST_BYTES = 64 * 1024;
 
-    const [cfg] = await db.select().from(arbixConfig).limit(1);
-    const mode = cfg?.tradingMode === "LIVE" ? "LIVE" : "PAPER";
+function executeJson(body: unknown, init: ResponseInit = {}) {
+  const headers = new Headers(init.headers);
+  headers.set("Cache-Control", "no-store");
+  return NextResponse.json(body, { ...init, headers });
+}
 
-    // Owner authentication is enforced by src/proxy.ts. Keep this route fail-closed
-    // for LIVE until idempotency, order lifecycle, and recovery controls are verified.
-    if (mode === "LIVE") {
-      return NextResponse.json(
+async function readBoundedRequestBody(request: NextRequest): Promise<string | null> {
+  const result = await readBoundedBytes(request, MAX_EXECUTE_REQUEST_BYTES);
+  if (!result.ok) return result.reason === "too_large" ? null : "";
+  return new TextDecoder("utf-8", { fatal: true }).decode(result.bytes);
+}
+
+interface ExecuteDependencies {
+  database: typeof db;
+  ensureSeeded: typeof ensureArbixSeeded;
+}
+
+function paperValidationErrorResponse(error: unknown): NextResponse | null {
+  if (!(error instanceof PaperExecutionValidationError)) return null;
+  return executeJson(
+    { ok: false, error: error.message },
+    { status: 400, headers: { "Cache-Control": "no-store" } },
+  );
+}
+
+function paperRiskRejectionResponse(rejection: PaperRiskRejection): NextResponse {
+  switch (rejection.reason) {
+    case "LIVE_EXECUTION_LOCKED":
+      return executeJson(
         {
           ok: false,
-          code: "LIVE_EXECUTION_LOCKED",
+          code: rejection.reason,
           error:
             "اجرای LIVE تا تکمیل و تأیید مستقل کنترل‌های idempotency، چرخه سفارش و recovery قفل است. حالت PAPER را انتخاب کنید.",
         },
-        { status: 403, headers: { "Cache-Control": "no-store" } }
+        { status: 403 },
       );
-    }
-
-    if (cfg?.killSwitchActive) {
-      return NextResponse.json(
+    case "CONFIGURATION_UNAVAILABLE":
+      return executeJson(
+        { ok: false, code: rejection.reason, error: "پیکربندی معتبر اجرا در دسترس نیست." },
+        { status: 503 },
+      );
+    case "KILL_SWITCH_ACTIVE":
+      return executeJson(
         {
           ok: false,
           error:
             "کلید توقف اضطراری (Kill-Switch) فعال است! برای ثبت سفارش جدید ابتدا قفل ایمنی را از نوار بالا باز کنید.",
         },
-        { status: 403 }
+        { status: 403 },
       );
-    }
-
-    const requestedCap = Math.max(
-      MIN_EXCHANGE_CAPITAL_IRT,
-      Math.round(Number(body.capitalIrt) || cfg?.defaultCapitalIrt || 100_000)
-    );
-    if (cfg?.maxOrderCapitalIrt && requestedCap > cfg.maxOrderCapitalIrt) {
-      return NextResponse.json(
+    case "INVALID_STORED_RISK_CONFIG":
+      return executeJson(
+        { ok: false, code: rejection.reason, error: "مقادیر ذخیره‌شدهٔ سپر ریسک معتبر نیستند؛ اجرا متوقف شد." },
+        { status: 503 },
+      );
+    case "INVALID_EXECUTION":
+      return executeJson({ ok: false, error: rejection.error }, { status: 400 });
+    case "ORDER_CAP_EXCEEDED":
+      return executeJson(
         {
           ok: false,
-          error: `سرمایه درخواستی (${formatInt(requestedCap)} ت) بیشتر از سقف مجاز هر سفارش (${formatInt(cfg.maxOrderCapitalIrt)} ت) در سپر مدیریت ریسک است.`,
+          error: `سرمایه درخواستی (${formatInt(rejection.capitalIrt)} ت) بیشتر از سقف مجاز هر سفارش (${formatInt(rejection.maxOrderCapitalIrt)} ت) در سپر مدیریت ریسک است.`,
         },
-        { status: 400 }
+        { status: 400 },
       );
-    }
-
-    // Check 24h net loss circuit breaker
-    const dayAgo = new Date(Date.now() - 24 * 3600 * 1000);
-    const recentTrades = await db
-      .select()
-      .from(arbixExecutions)
-      .where(gte(arbixExecutions.executedAt, dayAgo));
-    const pnl24h = recentTrades.reduce((s, r) => s + r.netProfitIrt, 0);
-    if (cfg?.dailyMaxLossIrt && pnl24h <= -Math.abs(cfg.dailyMaxLossIrt)) {
-      return NextResponse.json(
+    case "DAILY_LOSS_LIMIT":
+      return executeJson(
         {
           ok: false,
-          error: `سپر محافظ ضرر روزانه فعال شده است (زیان ۲۴ ساعت اخیر به سقف ${formatInt(cfg.dailyMaxLossIrt)} تومان رسیده است).`,
+          error: `سپر محافظ ضرر روزانه فعال شده است (زیان ۲۴ ساعت اخیر به سقف ${formatInt(rejection.dailyMaxLossIrt)} تومان رسیده است).`,
         },
-        { status: 403 }
+        { status: 403 },
+      );
+  }
+}
+
+export async function executePost(
+  request: NextRequest,
+  { database, ensureSeeded }: ExecuteDependencies = {
+    database: db,
+    ensureSeeded: ensureArbixSeeded,
+  },
+) {
+  try {
+    const contentLength = request.headers.get("content-length");
+    if (contentLength && /^\d+$/.test(contentLength) && Number(contentLength) > MAX_EXECUTE_REQUEST_BYTES) {
+      return executeJson(
+        { ok: false, error: "حجم درخواست بیش از حد مجاز است" },
+        { status: 413, headers: { "Cache-Control": "no-store" } }
       );
     }
 
-    const strategyType = String(body.strategyType || "triangular_wallex");
-    const strategyLabel = String(body.strategyLabel || "مثلثی (والکس)");
-    const path = String(body.path || "IRT → LTC → USDT → IRT");
-    const coin = String(body.coin || "LTC");
-    const capitalIrt = requestedCap;
-    const grossProfitIrt = Math.round(Number(body.grossProfitIrt) || 0);
-    const totalFeeIrt = Math.round(Number(body.totalFeeIrt) || 0);
-    const slippageIrt = Math.round(Number(body.slippageIrt) || 0);
-    const netProfitIrt = Math.round(
-      body.netProfitIrt !== undefined
-        ? Number(body.netProfitIrt)
-        : grossProfitIrt - totalFeeIrt - slippageIrt
-    );
-    const netProfitPct = Number(
-      ((netProfitIrt / Math.max(1, capitalIrt)) * 100).toFixed(2)
-    );
+    let body: unknown;
+    try {
+      const rawBody = await readBoundedRequestBody(request);
+      if (rawBody === null) {
+        return executeJson(
+          { ok: false, error: "حجم درخواست بیش از حد مجاز است" },
+          { status: 413, headers: { "Cache-Control": "no-store" } }
+        );
+      }
+      body = JSON.parse(rawBody);
+    } catch {
+      return executeJson(
+        { ok: false, error: "درخواست JSON معتبر نیست" },
+        { status: 400, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return executeJson(
+        { ok: false, error: "بدنهٔ درخواست باید یک شیء JSON باشد" },
+        { status: 400, headers: { "Cache-Control": "no-store" } }
+      );
+    }
 
-    const legs: LiveLegInput[] = Array.isArray(body.legs) ? body.legs : [];
-    // This route is paper-only: never trust a client-supplied exchange fill status.
-    const status = "SIMULATED";
+    const input = body as Record<string, unknown>;
+    try {
+      normalizePaperExecutionNumbers(input, {
+        minCapitalIrt: MIN_EXCHANGE_CAPITAL_IRT,
+      });
+    } catch (error) {
+      const response = paperValidationErrorResponse(error);
+      if (response) return response;
+      throw error;
+    }
 
-    // This is a modeled duration only; simulated records have no exchange order IDs.
-    const baseMs = Number(body.estimatedExecutionMs) || 305;
-    const jitter = Math.floor(Math.random() * 25) - 12;
-    const executionMs = Math.max(145, Math.round(baseMs + jitter));
-    const exchangeOrderIds: string[] = [];
+    await ensureSeeded();
+    const outcome = await database.transaction(async (transaction) => {
+      // The shared guard locks the config row and admits the request only after
+      // current mode, kill-switch, order-cap, and rolling-loss checks pass.
+      const assessment = await assessPaperExecutionRisk(transaction, input);
+      if (!assessment.allowed) {
+        return {
+          kind: "rejected" as const,
+          response: paperRiskRejectionResponse(assessment.rejection),
+        };
+      }
+      // Owner authentication is enforced by src/proxy.ts; LIVE stays fail-closed.
+      const cfg = assessment.config;
+      const mode = "PAPER" as const;
+      const paperNumbers = assessment.numbers;
 
-    // PAPER executions are journal entries only. Never mutate the read-only
-    // exchange balance snapshot with simulated fills or P&L.
+      const { strategyType, strategyLabel, path, coin } = paperNumbers;
+      const capitalIrt = paperNumbers.capitalIrt;
+      const { grossProfitIrt, totalFeeIrt, slippageIrt, netProfitIrt } = paperNumbers;
+      const netProfitPct = Number(
+        ((netProfitIrt / Math.max(1, capitalIrt)) * 100).toFixed(2),
+      );
+      const legs = paperNumbers.legs;
+      const status = "SIMULATED" as const;
+      const jitter = Math.floor(Math.random() * 25) - 12;
+      const executionMs = Math.max(145, paperNumbers.estimatedExecutionMs + jitter);
+      const exchangeOrderIds: string[] = [];
 
-    // Insert execution record
-    const [inserted] = await db
-      .insert(arbixExecutions)
-      .values({
+      // PAPER entries never alter the read-only exchange balance snapshot.
+      const [inserted] = await transaction
+        .insert(arbixExecutions)
+        .values({
+          mode,
+          strategyType,
+          strategyLabel,
+          path,
+          coin,
+          capitalIrt,
+          grossProfitIrt,
+          totalFeeIrt,
+          slippageIrt,
+          netProfitIrt,
+          netProfitPct,
+          executionMs,
+          status,
+          legsJson: JSON.stringify(legs),
+          exchangeOrderIdsJson: JSON.stringify(exchangeOrderIds),
+          telegramSent: Boolean(cfg.telegramAutoSend),
+          telegramStatus: "SIMULATED",
+        })
+        .returning();
+
+      let newCompoundedCapitalIrt: number | undefined;
+      if (cfg.autoCompoundProfits && netProfitIrt > 0) {
+        newCompoundedCapitalIrt = Math.min(
+          cfg.maxOrderCapitalIrt,
+          Math.round(cfg.defaultCapitalIrt + netProfitIrt),
+        );
+        await transaction
+          .update(arbixConfig)
+          .set({ defaultCapitalIrt: newCompoundedCapitalIrt, updatedAt: new Date() })
+          .where(eq(arbixConfig.id, cfg.id));
+      }
+
+      const reportText = buildArbixTelegramReport({
         mode,
-        strategyType,
         strategyLabel,
         path,
-        coin,
         capitalIrt,
-        grossProfitIrt,
-        totalFeeIrt,
-        slippageIrt,
         netProfitIrt,
         netProfitPct,
+        totalFeeIrt,
+        slippageIrt,
         executionMs,
         status,
-        legsJson: JSON.stringify(legs),
-        exchangeOrderIdsJson: JSON.stringify(exchangeOrderIds),
-        telegramSent: Boolean(cfg?.telegramAutoSend),
-        telegramStatus: "SIMULATED",
-      })
-      .returning();
+      });
 
-    // Auto-Compound realized net profit into base capital if enabled
-    let newCompoundedCapitalIrt: number | undefined;
-    if (cfg?.autoCompoundProfits && netProfitIrt > 0) {
-      newCompoundedCapitalIrt = Math.min(
-        cfg.maxOrderCapitalIrt,
-        Math.round(cfg.defaultCapitalIrt + netProfitIrt)
-      );
-      await db
-        .update(arbixConfig)
-        .set({
-          defaultCapitalIrt: newCompoundedCapitalIrt,
-          updatedAt: new Date(),
-        })
-        .where(eq(arbixConfig.id, cfg.id));
-    }
-
-    const reportText = buildArbixTelegramReport({
-      mode,
-      strategyLabel,
-      path,
-      capitalIrt,
-      netProfitIrt,
-      netProfitPct,
-      totalFeeIrt,
-      slippageIrt,
-      executionMs,
-      status,
+      return {
+        kind: "executed" as const,
+        cfg,
+        mode,
+        inserted,
+        reportText,
+        exchangeOrderIds,
+        newCompoundedCapitalIrt,
+      };
     });
+
+    if (outcome.kind === "rejected") return outcome.response;
+    const { cfg, mode, inserted, reportText, exchangeOrderIds, newCompoundedCapitalIrt } = outcome;
 
     let telegramDelivery: "SENT" | "SIMULATED" | "FAILED" = "SIMULATED";
     if (cfg?.telegramAutoSend !== false) {
@@ -173,7 +252,7 @@ export async function POST(request: NextRequest) {
       });
       telegramDelivery = tgRes.deliveryStatus;
 
-      await db
+      await database
         .update(arbixExecutions)
         .set({
           telegramSent: true,
@@ -182,7 +261,7 @@ export async function POST(request: NextRequest) {
         .where(eq(arbixExecutions.id, inserted.id));
     }
 
-    return NextResponse.json({
+    return executeJson({
       ok: true,
       execution: { ...inserted, telegramStatus: telegramDelivery },
       reportText,
@@ -191,10 +270,14 @@ export async function POST(request: NextRequest) {
       newCompoundedCapitalIrt,
     });
   } catch (error) {
-    console.error("POST /api/execute error:", error);
-    return NextResponse.json(
+    console.error("POST /api/execute error:", safeErrorCategory(error));
+    return executeJson(
       { ok: false, error: "خطا در اجرای سفارش آربیتراژ" },
       { status: 500 }
     );
   }
+}
+
+export async function POST(request: NextRequest) {
+  return executePost(request);
 }

@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isValidOwnerSessionToken, OWNER_SESSION_COOKIE } from "@/lib/session-auth";
 
+const CSRF_EXEMPT_API_PATHS = new Set([
+  "/api/bridge",
+  "/api/bridge/sync",
+  "/api/telegram/bridge",
+  "/api/telegram/webhook",
+]);
+
 const PUBLIC_PATHS = new Set([
   "/login",
   "/api/auth/login",
@@ -30,7 +37,30 @@ function isStaticAsset(pathname: string): boolean {
 
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
-  if (isStaticAsset(pathname) || PUBLIC_PATHS.has(pathname)) return NextResponse.next();
+  if (isStaticAsset(pathname)) return NextResponse.next();
+
+  const isUnsafeMethod = !["GET", "HEAD", "OPTIONS"].includes(request.method.toUpperCase());
+  if (
+    pathname.startsWith("/api/") &&
+    isUnsafeMethod &&
+    !CSRF_EXEMPT_API_PATHS.has(pathname)
+  ) {
+    const origin = request.headers.get("origin");
+    let originMatches = false;
+    try {
+      originMatches = Boolean(origin) && new URL(origin!).origin === request.nextUrl.origin;
+    } catch {
+      originMatches = false;
+    }
+    if (!originMatches) {
+      return NextResponse.json(
+        { ok: false, error: "Request origin is not allowed", code: "CSRF_ORIGIN_REJECTED" },
+        { status: 403, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+  }
+
+  if (PUBLIC_PATHS.has(pathname)) return NextResponse.next();
 
   const sessionToken = request.cookies.get(OWNER_SESSION_COOKIE)?.value;
   if (isValidOwnerSessionToken(sessionToken)) return NextResponse.next();

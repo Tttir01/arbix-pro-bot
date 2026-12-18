@@ -1,5 +1,6 @@
 import { applyLiveSafetyMigration, type SchemaMigrationQueryClient } from "./schema-safety-migration.ts";
 import { applyOrderJournalMigration } from "./schema-order-journal-migration.ts";
+import { applyBalanceSnapshotMigration } from "./schema-balance-migration.ts";
 
 /** Creates missing application tables, then applies the fail-closed safety migration. */
 export async function initializeAppSchema(
@@ -136,6 +137,7 @@ export async function initializeAppSchema(
     );
 
   `);
+  await applyBalanceSnapshotMigration(client);
   await applyOrderJournalMigration(client);
   await applyLiveSafetyMigration(client);
 }

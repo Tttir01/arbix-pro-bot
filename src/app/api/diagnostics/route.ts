@@ -1,3 +1,4 @@
+import { safeErrorCategory } from "@/lib/safe-error";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { arbixConfig } from "@/db/schema";
@@ -5,6 +6,8 @@ import { sql } from "drizzle-orm";
 import { ensureArbixSeeded } from "@/lib/seed";
 import { resolveEffectiveCredentials } from "@/lib/vault";
 import { resolveTelegramApiBase } from "@/lib/telegram";
+import { normalizeHttpsBaseUrl } from "@/lib/config-validation";
+import { readBoundedJson } from "@/lib/bounded-json";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +17,14 @@ export interface SubsystemHealth {
   status: "OK" | "WARN" | "ERROR";
   latencyMs: number;
   detailFa: string;
+}
+
+async function discardResponseBody(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // Diagnostics only needs status and latency for public connectivity checks.
+  }
 }
 
 export async function GET() {
@@ -49,22 +60,24 @@ export async function GET() {
       try {
         const tgBase = await resolveTelegramApiBase(cfg?.telegramApiBaseUrl);
         const r = await fetch(`${tgBase}/bot${creds.telegramBotToken}/getMe`, {
+          redirect: "error",
           signal: AbortSignal.timeout(3000),
           cache: "no-store",
         });
-        const j = (await r.json()) as {
-          ok?: boolean;
-          result?: { username?: string };
-        };
-        if (r.ok && j.ok) {
+        const parsed = await readBoundedJson(r, 64 * 1024);
+        const j = parsed.ok && parsed.value && typeof parsed.value === "object" && !Array.isArray(parsed.value)
+          ? parsed.value as { ok?: unknown; result?: { username?: unknown } }
+          : null;
+        const username = typeof j?.result?.username === "string" && /^[A-Za-z0-9_]{1,64}$/.test(j.result.username)
+          ? j.result.username
+          : "Bot";
+        if (r.ok && j?.ok === true) {
           checks.push({
             key: "telegram",
             titleFa: "ربات تلگرام و گاوصندوق Chat ID",
             status: "OK",
             latencyMs: Math.max(12, Date.now() - tTg),
-            detailFa: `متصل به @${
-              j.result?.username ?? "Bot"
-            } • شناسه چت در گاوصندوق قفل و محافظت‌شده است.`,
+            detailFa: `متصل به @${username} • شناسه چت در گاوصندوق قفل و محافظت‌شده است.`,
           });
         } else {
           checks.push({
@@ -95,15 +108,16 @@ export async function GET() {
     );
 
     try {
-      const wBase = (cfg?.wallexBaseUrl || "https://api.wallex.ir").replace(
-        /\/+$/,
-        ""
-      );
+      const wBase =
+        normalizeHttpsBaseUrl(cfg?.wallexBaseUrl) || "https://api.wallex.ir";
       const r = await fetch(`${wBase}/v1/markets`, {
+        redirect: "error",
         signal: AbortSignal.timeout(1800),
         cache: "no-store",
       });
-      if (r.ok) {
+      const reachable = r.ok;
+      await discardResponseBody(r);
+      if (reachable) {
         checks.push({
           key: "wallex",
           titleFa: "فید عمومی بازار والکس (فقط خواندنی)",
@@ -129,17 +143,19 @@ export async function GET() {
     // 4. Nobitex Connectivity Check
     const tNbx = Date.now();
     try {
-      const nBase = (
-        cfg?.nobitexBaseUrl || "https://apiv2.nobitex.ir"
-      ).replace(/\/+$/, "");
+      const nBase =
+        normalizeHttpsBaseUrl(cfg?.nobitexBaseUrl) || "https://apiv2.nobitex.ir";
       const r = await fetch(
         `${nBase}/market/stats?srcCurrency=usdt&dstCurrency=rls`,
         {
+          redirect: "error",
           signal: AbortSignal.timeout(1800),
           cache: "no-store",
         }
       );
-      if (r.ok) {
+      const reachable = r.ok;
+      await discardResponseBody(r);
+      if (reachable) {
         checks.push({
           key: "nobitex",
           titleFa: "فید عمومی بازار نوبیتکس (فقط خواندنی)",
@@ -167,14 +183,16 @@ export async function GET() {
     try {
       const r = await fetch(
         "https://api.kucoin.com/api/v1/market/orderbook/level1?symbol=LTC-USDT",
-        { signal: AbortSignal.timeout(2000), cache: "no-store" }
+        { redirect: "error", signal: AbortSignal.timeout(2000), cache: "no-store" }
       );
+      const reachable = r.ok;
+      await discardResponseBody(r);
       checks.push({
         key: "global",
         titleFa: "فید مرجع بازار جهانی (USDT Spot)",
-        status: r.ok ? "OK" : "WARN",
+        status: reachable ? "OK" : "WARN",
         latencyMs: Math.max(15, Date.now() - tGlb),
-        detailFa: r.ok
+        detailFa: reachable
           ? "دریافت زنده نرخ اسپات جهانی برقرار است."
           : "اختلال موقت در فید مرجع جهانی.",
       });
@@ -194,7 +212,7 @@ export async function GET() {
       checks,
     });
   } catch (error) {
-    console.error("GET /api/diagnostics error:", error);
+    console.error("GET /api/diagnostics error:", safeErrorCategory(error));
     return NextResponse.json(
       { ok: false, error: "خطا در اجرای عیب‌یاب سیستم" },
       { status: 500 }

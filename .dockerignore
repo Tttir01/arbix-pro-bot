@@ -1,0 +1,20 @@
+# Never copy secrets or local developer files into Docker build layers.
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.iran.example
+
+# Exclude local repository/build artifacts and developer dependencies.
+.git
+.git/**
+node_modules
+node_modules/**
+.next
+.next/**
+coverage
+coverage/**
+out
+out/**
+*.log
+.DS_Store

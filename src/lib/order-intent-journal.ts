@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import * as schema from "@/db/schema";
 import { liveOrderEvents, liveOrderQueue } from "@/db/schema";
@@ -58,7 +58,14 @@ const reconciliationStatuses = [
   "CANCEL_REQUESTED",
   "UNKNOWN",
 ] as const satisfies readonly OrderIntentStatus[];
-const MAX_RECONCILIATION_BATCH_SIZE = 200;
+export const MAX_RECONCILIATION_BATCH_SIZE = 200;
+export const MAX_RECONCILIATION_JSON_CHARS = 4_096;
+const MAX_RECONCILIATION_REQUEST_ID_CHARS = 128;
+const MAX_RECONCILIATION_STATUS_CHARS = 64;
+
+export interface OrderIntentReconciliationCursor {
+  id: number;
+}
 const safeDetailKeys = new Set([
   "exchange",
   "clientOrderId",
@@ -120,11 +127,18 @@ function normalizeDraft(draft: OrderIntentDraft): OrderIntentDraft {
   if (!/^[A-Za-z0-9._:-]{8,128}$/.test(clientRequestId)) {
     throw new Error("clientRequestId must use 8-128 safe identifier characters");
   }
-  if (!Number.isFinite(draft.capitalIrt) || draft.capitalIrt <= 0) {
-    throw new Error("capitalIrt must be a positive finite number");
+  if (
+    !Number.isFinite(draft.capitalIrt) ||
+    draft.capitalIrt <= 0 ||
+    draft.capitalIrt > Number.MAX_SAFE_INTEGER
+  ) {
+    throw new Error("capitalIrt must be a positive finite safe-range number");
   }
-  if (!Number.isFinite(draft.expectedNetProfitIrt)) {
-    throw new Error("expectedNetProfitIrt must be finite");
+  if (
+    !Number.isFinite(draft.expectedNetProfitIrt) ||
+    Math.abs(draft.expectedNetProfitIrt) > Number.MAX_SAFE_INTEGER
+  ) {
+    throw new Error("expectedNetProfitIrt must be a finite safe-range number");
   }
   if (!Array.isArray(draft.legs) || draft.legs.length < 1 || draft.legs.length > 12) {
     throw new Error("Order intent must contain between 1 and 12 legs");
@@ -132,8 +146,8 @@ function normalizeDraft(draft: OrderIntentDraft): OrderIntentDraft {
 
   const seenSteps = new Set<number>();
   const legs = draft.legs.map((leg) => {
-    if (!Number.isInteger(leg.step) || leg.step < 1 || seenSteps.has(leg.step)) {
-      throw new Error("Order leg steps must be unique positive integers");
+    if (!Number.isSafeInteger(leg.step) || leg.step < 1 || leg.step > 12 || seenSteps.has(leg.step)) {
+      throw new Error("Order leg steps must be unique integers from 1 to 12");
     }
     seenSteps.add(leg.step);
     if (leg.exchange !== "wallex" && leg.exchange !== "nobitex") {
@@ -145,8 +159,8 @@ function normalizeDraft(draft: OrderIntentDraft): OrderIntentDraft {
     if (!/^[A-Za-z0-9._/-]{2,40}$/.test(leg.pair)) {
       throw new Error("Invalid market pair in order leg");
     }
-    if (!Number.isFinite(leg.price) || leg.price <= 0) {
-      throw new Error("Order leg price must be positive and finite");
+    if (!Number.isFinite(leg.price) || leg.price <= 0 || leg.price > Number.MAX_SAFE_INTEGER) {
+      throw new Error("Order leg price must be positive, finite, and within the safe numeric range");
     }
     return {
       step: leg.step,
@@ -253,10 +267,18 @@ export async function createOrderIntent(
   });
 }
 
+export const MAX_ORDER_INTENT_AUDIT_EVENTS = 1_000;
+const MAX_AUDIT_LEGS_JSON_CHARS = 8_192;
+
 export type OrderIntentJournalAuditIssue =
+  | "EVENT_HISTORY_TOO_LARGE"
   | "MISSING_EVENT_HISTORY"
   | "MISSING_EVENT_IDEMPOTENCY_KEY"
+  | "INVALID_EVENT_IDEMPOTENCY_KEY"
+  | "DUPLICATE_EVENT_IDEMPOTENCY_KEY"
   | "MISSING_REQUEST_FINGERPRINT"
+  | "REQUEST_FINGERPRINT_MISMATCH"
+  | "INVALID_CREATION_EVENT_KEY"
   | "BROKEN_EVENT_CHAIN"
   | "CURRENT_STATUS_DIVERGENCE";
 
@@ -265,15 +287,22 @@ export async function auditOrderIntentJournal(
   database: JournalDatabase,
   orderIntentId: number,
 ): Promise<{ valid: true; eventCount: number } | { valid: false; issue: OrderIntentJournalAuditIssue; eventCount: number }> {
-  if (!Number.isInteger(orderIntentId) || orderIntentId <= 0) {
-    throw new Error("orderIntentId must be a positive integer");
+  if (!Number.isSafeInteger(orderIntentId) || orderIntentId <= 0) {
+    throw new Error("orderIntentId must be a positive safe integer");
   }
 
   const [intent] = await database
     .select({
       id: liveOrderQueue.id,
-      clientRequestId: liveOrderQueue.clientRequestId,
-      requestHash: liveOrderQueue.requestHash,
+      clientRequestId: sql<string | null>`left(${liveOrderQueue.clientRequestId}, ${MAX_RECONCILIATION_REQUEST_ID_CHARS + 1})`,
+      requestHash: sql<string | null>`left(${liveOrderQueue.requestHash}, 65)`,
+      strategyType: sql<string>`left(${liveOrderQueue.strategyType}, 81)`,
+      strategyLabel: sql<string>`left(${liveOrderQueue.strategyLabel}, 161)`,
+      path: sql<string>`left(${liveOrderQueue.path}, 501)`,
+      coin: sql<string>`left(${liveOrderQueue.coin}, 21)`,
+      capitalIrt: liveOrderQueue.capitalIrt,
+      expectedNetProfitIrt: liveOrderQueue.expectedNetProfitIrt,
+      legsJson: sql<string>`left(${liveOrderQueue.legsJson}, ${MAX_AUDIT_LEGS_JSON_CHARS + 1})`,
       status: liveOrderQueue.status,
     })
     .from(liveOrderQueue)
@@ -283,20 +312,35 @@ export async function auditOrderIntentJournal(
 
   const events = await database
     .select({
-      eventType: liveOrderEvents.eventType,
-      eventIdempotencyKey: liveOrderEvents.eventIdempotencyKey,
-      fromStatus: liveOrderEvents.fromStatus,
-      toStatus: liveOrderEvents.toStatus,
+      eventType: sql<string>`left(${liveOrderEvents.eventType}, 81)`,
+      eventIdempotencyKey: sql<string | null>`left(${liveOrderEvents.eventIdempotencyKey}, 129)`,
+      fromStatus: sql<string | null>`left(${liveOrderEvents.fromStatus}, ${MAX_RECONCILIATION_STATUS_CHARS + 1})`,
+      toStatus: sql<string>`left(${liveOrderEvents.toStatus}, ${MAX_RECONCILIATION_STATUS_CHARS + 1})`,
     })
     .from(liveOrderEvents)
     .where(eq(liveOrderEvents.queueId, orderIntentId))
-    .orderBy(asc(liveOrderEvents.id));
+    .orderBy(asc(liveOrderEvents.id))
+    .limit(MAX_ORDER_INTENT_AUDIT_EVENTS + 1);
 
+  if (events.length > MAX_ORDER_INTENT_AUDIT_EVENTS) {
+    return { valid: false, issue: "EVENT_HISTORY_TOO_LARGE", eventCount: events.length };
+  }
   if (events.length === 0) {
     return { valid: false, issue: "MISSING_EVENT_HISTORY", eventCount: 0 };
   }
   if (events.some((event) => !event.eventIdempotencyKey)) {
     return { valid: false, issue: "MISSING_EVENT_IDEMPOTENCY_KEY", eventCount: events.length };
+  }
+  const seenEventKeys = new Set<string>();
+  for (const event of events) {
+    const key = event.eventIdempotencyKey!;
+    if (!/^[A-Za-z0-9._:-]{8,128}$/.test(key)) {
+      return { valid: false, issue: "INVALID_EVENT_IDEMPOTENCY_KEY", eventCount: events.length };
+    }
+    if (seenEventKeys.has(key)) {
+      return { valid: false, issue: "DUPLICATE_EVENT_IDEMPOTENCY_KEY", eventCount: events.length };
+    }
+    seenEventKeys.add(key);
   }
   if (
     !intent.clientRequestId ||
@@ -304,6 +348,29 @@ export async function auditOrderIntentJournal(
     !/^[a-f0-9]{64}$/.test(intent.requestHash)
   ) {
     return { valid: false, issue: "MISSING_REQUEST_FINGERPRINT", eventCount: events.length };
+  }
+
+  let persistedDraft: OrderIntentDraft;
+  try {
+    persistedDraft = normalizeDraft({
+      clientRequestId: intent.clientRequestId,
+      strategyType: intent.strategyType,
+      strategyLabel: intent.strategyLabel,
+      path: intent.path,
+      coin: intent.coin,
+      capitalIrt: intent.capitalIrt,
+      expectedNetProfitIrt: intent.expectedNetProfitIrt,
+      legs: JSON.parse(intent.legsJson) as LiveLegInput[],
+    });
+  } catch {
+    return { valid: false, issue: "REQUEST_FINGERPRINT_MISMATCH", eventCount: events.length };
+  }
+  if (hashDraft(persistedDraft) !== intent.requestHash) {
+    return { valid: false, issue: "REQUEST_FINGERPRINT_MISMATCH", eventCount: events.length };
+  }
+
+  if (events[0].eventIdempotencyKey !== creationEventKey(intent.clientRequestId)) {
+    return { valid: false, issue: "INVALID_CREATION_EVENT_KEY", eventCount: events.length };
   }
 
   if (
@@ -338,30 +405,46 @@ export async function auditOrderIntentJournal(
 export async function listOrderIntentsForReconciliation(
   database: JournalDatabase,
   limit = 50,
+  cursor?: OrderIntentReconciliationCursor,
 ) {
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_RECONCILIATION_BATCH_SIZE) {
     throw new Error(`limit must be an integer between 1 and ${MAX_RECONCILIATION_BATCH_SIZE}`);
   }
+  if (cursor && (!Number.isSafeInteger(cursor.id) || cursor.id < 1)) {
+    throw new Error("cursor must contain a positive safe id");
+  }
 
+  const statuses = inArray(liveOrderQueue.status, [...reconciliationStatuses]);
+  const afterCursor = cursor ? gt(liveOrderQueue.id, cursor.id) : undefined;
   const unresolvedIntents = await database
     .select({
       id: liveOrderQueue.id,
-      clientRequestId: liveOrderQueue.clientRequestId,
-      requestHash: liveOrderQueue.requestHash,
-      status: liveOrderQueue.status,
-      legsJson: liveOrderQueue.legsJson,
-      exchangeOrderIdsJson: liveOrderQueue.exchangeOrderIdsJson,
+      clientRequestId: sql<string | null>`left(${liveOrderQueue.clientRequestId}, ${MAX_RECONCILIATION_REQUEST_ID_CHARS + 1})`,
+      status: sql<string>`left(${liveOrderQueue.status}, ${MAX_RECONCILIATION_STATUS_CHARS + 1})`,
+      legsJson: sql<string>`left(${liveOrderQueue.legsJson}, ${MAX_RECONCILIATION_JSON_CHARS + 1})`,
+      exchangeOrderIdsJson: sql<string | null>`left(${liveOrderQueue.exchangeOrderIdsJson}, ${MAX_RECONCILIATION_JSON_CHARS + 1})`,
       updatedAt: liveOrderQueue.updatedAt,
     })
     .from(liveOrderQueue)
-    .where(inArray(liveOrderQueue.status, [...reconciliationStatuses]))
-    .orderBy(asc(liveOrderQueue.updatedAt), asc(liveOrderQueue.id))
+    .where(afterCursor ? and(statuses, afterCursor) : statuses)
+    .orderBy(asc(liveOrderQueue.id))
     .limit(limit);
 
-  return unresolvedIntents.map((intent) => ({
-    ...intent,
-    automaticResubmissionAllowed: false as const,
-  }));
+  return unresolvedIntents.map((intent) => {
+    const oversizedRequestId = intent.clientRequestId !== null && intent.clientRequestId.length > MAX_RECONCILIATION_REQUEST_ID_CHARS;
+    const oversizedStatus = intent.status.length > MAX_RECONCILIATION_STATUS_CHARS;
+    const oversizedLegs = intent.legsJson.length > MAX_RECONCILIATION_JSON_CHARS;
+    const oversizedOrderIds = (intent.exchangeOrderIdsJson?.length ?? 0) > MAX_RECONCILIATION_JSON_CHARS;
+    return {
+      ...intent,
+      clientRequestId: oversizedRequestId ? null : intent.clientRequestId,
+      status: oversizedStatus ? "OVERSIZED_STATUS" : intent.status,
+      legsJson: oversizedLegs ? "null" : intent.legsJson,
+      exchangeOrderIdsJson: oversizedOrderIds ? "null" : intent.exchangeOrderIdsJson,
+      journalDataTruncated: oversizedRequestId || oversizedStatus || oversizedLegs || oversizedOrderIds,
+      automaticResubmissionAllowed: false as const,
+    };
+  });
 }
 
 export async function appendOrderIntentEvent(
@@ -382,8 +465,8 @@ export async function appendOrderIntentEvent(
   if (!/^[A-Z][A-Z0-9_:-]*$/.test(eventType)) {
     throw new Error("eventType must be a safe uppercase event identifier");
   }
-  if (!Number.isInteger(input.orderIntentId) || input.orderIntentId <= 0) {
-    throw new Error("orderIntentId must be a positive integer");
+  if (!Number.isSafeInteger(input.orderIntentId) || input.orderIntentId <= 0) {
+    throw new Error("orderIntentId must be a positive safe integer");
   }
   const detailsJson = sanitizeEventDetails(input.details);
 

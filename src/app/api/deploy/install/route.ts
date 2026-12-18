@@ -1,20 +1,18 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
+import { normalizeHttpsOrigin } from "@/lib/config-validation";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(request: NextRequest) {
-  const requestedProto =
-    request.headers.get("x-forwarded-proto")?.split(",")[0].trim().toLowerCase() ||
-    request.nextUrl.protocol.replace(":", "");
-  const proto = requestedProto === "http" ? "http" : "https";
-  const requestedHost =
-    request.headers.get("x-forwarded-host")?.split(",")[0].trim() ||
-    request.headers.get("host")?.trim() ||
-    request.nextUrl.host;
-  const host = /^[a-zA-Z0-9.-]+(?::[0-9]{1,5})?$/.test(requestedHost)
-    ? requestedHost
-    : request.nextUrl.host;
-  const baseUrl = `${proto}://${host}`;
+export async function GET() {
+  const baseUrl =
+    normalizeHttpsOrigin(process.env.RENDER_EXTERNAL_URL) ??
+    normalizeHttpsOrigin(process.env.NEXT_PUBLIC_APP_URL);
+  if (!baseUrl) {
+    return NextResponse.json(
+      { ok: false, error: "Installer unavailable: configure a public HTTPS app origin." },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
+    );
+  }
 
   const installerScript = `#!/usr/bin/env bash
 set -euo pipefail
