@@ -90,19 +90,6 @@ test("coin-rule route rejects unsafe numbers before DB seeding", async () => {
   assert.equal((await response.json()).code, "INVALID_COIN_RULE_INPUT");
 });
 
-test("coin-rule route rejects unknown and empty patches before DB seeding", async () => {
-  for (const body of [
-    { coin: "BTC", isEnabled: true, unexpected: "ignored-before" },
-    { coin: "BTC" },
-  ]) {
-    const response = await coinRulesPatch(
-      request("/api/coin-rules", JSON.stringify(body)),
-    );
-    assert.equal(response.status, 400);
-    assert.equal((await response.json()).code, "INVALID_COIN_RULE_INPUT");
-  }
-});
-
 test("coin-rule route rejects oversized input before DB seeding", async () => {
   await assertOversizedRejected(
     coinRulesPatch(request("/api/coin-rules", " ".repeat(16 * 1024 + 1))),

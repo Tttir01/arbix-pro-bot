@@ -18,22 +18,7 @@ export type CoinRulePatchResult =
   | { ok: true; value: NormalizedCoinRulePatch }
   | { ok: false; field: string };
 
-const allowedPatchFields = new Set([
-  "coin",
-  "isEnabled",
-  "autoBotAllowed",
-  "isPinned",
-  "customCapitalIrt",
-  "minProfitOverridePct",
-  "preferredNetwork",
-  "networkFeeAsset",
-]);
-
 export function normalizeCoinRulePatch(input: Record<string, unknown>): CoinRulePatchResult {
-  for (const field of Object.keys(input)) {
-    if (!allowedPatchFields.has(field)) return { ok: false, field };
-  }
-
   if (typeof input.coin !== "string" || input.coin.length > 32) {
     return { ok: false, field: "coin" };
   }
@@ -94,8 +79,6 @@ export function normalizeCoinRulePatch(input: Record<string, unknown>): CoinRule
     }
     patch.networkFeeAsset = value;
   }
-
-  if (Object.keys(patch).length === 0) return { ok: false, field: "patch" };
 
   return { ok: true, value: { coin, patch } };
 }

@@ -42,8 +42,6 @@ test("coin rule patch rejects malformed symbols and unsafe field values", () => 
     [{ ...validInput, preferredNetwork: "x".repeat(81) }, "preferredNetwork"],
     [{ ...validInput, networkFeeAsset: Infinity }, "networkFeeAsset"],
     [{ ...validInput, isEnabled: "true" }, "isEnabled"],
-    [{ ...validInput, unexpected: true }, "unexpected"],
-    [{ coin: "BTC" }, "patch"],
   ];
   for (const [input, field] of invalidCases) {
     assert.deepEqual(normalizeCoinRulePatch(input), { ok: false, field });
